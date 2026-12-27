@@ -1,0 +1,204 @@
+# Codex Switcher
+
+轻量、零外部依赖的本机 **Codex 多账号 / 多空间切换工具**（支持同一 ChatGPT 账号下的个人空间 + 团队空间，或多个独立账号）。  
+仅使用 Python 3.12+ 标准库，内置免构建中文 Web 管理页、本机 HTTP API、CLI 工具与后台定时巡检，面向人工日常使用与自动化 Agent 调度。
+
+![Codex Switcher 界面预览](docs/screenshot.png)
+
+---
+
+## 核心特性
+
+- **独立直查实时额度**：直接请求 OpenAI 官方 `wham/usage` 接口获取所有已归档账号（含非活跃备用号）的实时 `5h` / `7d` 余量与重置时间，不依赖第三方缓存。
+- **防无脑切号与全耗尽智能调度**：
+  - 当前账号仍有可用额度时自动切号保持不动；
+  - 手动切向已耗尽/受限账号默认拦截并提示恢复时间（`--force` / `force: true` 可强切）；
+  - 当所有已启用账号均耗尽时，自动计算每个账号受限窗口中最晚的重置时间，切换或保留至**最快恢复**的账号，并返回 `all_exhausted`、`next_reset_at`、`retry_after_seconds` 与可读中文 `message`，便于 Agent 精确排期。
+- **东八区直观时间格式**：窗口 `resets_at` 与恢复时间统一输出 `YYYY-MM-DD HH:MM:SS+08:00`，Agent 和终端用户无需手动换算时区。
+- **安全的 `refresh_token` 保护**：
+  - 切号前自动将 `~/.codex/auth.json` 中 Codex 运行时轮换出的最新 `refresh_token` 回存至原档案，再原子替换目标档案；
+  - 备用账号遇 `401` 自动 OAuth 刷新重试一次；活跃账号禁止抢刷，避免与运行中的 Codex 竞争一次性 `refresh_token`。
+- **开箱即用的 Web 管理页**：双同心圆环展示 `5h` / `7d` 余量、一键浏览器/设备码隔离登录（不覆盖当前在用登录态）、后台自动切号开关（默认关闭）、可调定时刷新间隔（默认 30 分钟），内置 HTTP API / CLI 双 Tab 调用文档。
+- **可选密码访问**：默认本机免密直进；启动时传入 `--token`（或 `CODEX_SWITCHER_API_TOKEN`）后自动启用密码解锁弹窗与 Bearer 鉴权。
+
+---
+
+## 快速开始
+
+### 1. 克隆项目
+
+```bash
+git clone https://github.com/XingHehy/codex-switcher.git
+cd codex-switcher
+```
+
+> 环境要求：Python 3.12+，无需安装任何第三方依赖。也可在虚拟环境中执行 `python3 -m pip install .` 安装 `codex-switcher` 命令。
+
+### 2. 启动本机 Web 管理页与 HTTP 服务
+
+```bash
+python3 -m codex_switcher serve --port 18765 --refresh-interval 1800
+```
+
+启动后在浏览器打开 `http://127.0.0.1:18765/`：
+
+1. 点击 **「＋ 新增账号 → 扫描本地当前账号」**，自动识别并归档当前正在使用的 `~/.codex/auth.json`（无需手填别名）。
+2. 点击 **「＋ 新增账号 → 一键浏览器登录」**（或设备码登录），在隔离目录中登录另一个空间/账号并自动入库（全程不覆盖当前活跃登录）。
+3. 顶部可配置 **「后台自动切号」开关（默认关闭）** 与 **「定时刷新」间隔（默认 30 分钟）**；切号后对**新启动或重启/续跑的 Codex 会话**立即生效。
+
+如需启用访问密码保护：
+
+```bash
+CODEX_SWITCHER_API_TOKEN="你的访问密码" python3 -m codex_switcher serve --port 18765
+# 或通过参数指定：python3 -m codex_switcher serve --port 18765 --token "你的访问密码"
+```
+
+---
+
+## Agent / 自动化接入
+
+当 Codex 会话撞上额度上限中断时，调度 Agent 只需调用一次自动切号接口：
+
+### HTTP API（推荐）
+
+```bash
+# 自动切号（有额度不动；用完切最优号；全耗尽切最快恢复号）
+curl -sS -X POST http://127.0.0.1:18765/switch \
+  -H "Content-Type: application/json" \
+  -d '{"auto":true}'
+
+# 查看当前状态与全局恢复时间
+curl -sS http://127.0.0.1:18765/status
+
+# 查看全部账号列表
+curl -sS http://127.0.0.1:18765/profiles
+
+# 立即刷新全部（或单个）账号实时额度
+curl -sS -X POST http://127.0.0.1:18765/quota/refresh \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+> 若服务端启用了 `--token`，请求需附带 `-H "Authorization: Bearer <密码>"`。所有 JSON 响应均为 UTF-8 原文（不转义中文），成功为 `{"ok": true, "data": ...}`，失败为 `{"ok": false, "error": "..."}`。
+
+### CLI（服务未启动时可直接调用）
+
+```bash
+python3 -m codex_switcher status
+python3 -m codex_switcher list
+python3 -m codex_switcher probe                 # 刷新全部已启用账号实时额度
+python3 -m codex_switcher switch --auto         # 自动切号
+```
+
+### 关键调度字段
+
+| 字段 | 说明 |
+| --- | --- |
+| `all_exhausted` | `false` 表示存在可用账号（`action == "switch"` 立即新开/续跑会话）；`true` 表示全部启用账号均已耗尽，已自动切至最快恢复账号 `active` |
+| `next_reset_at` / `next_reset_iso` | 全耗尽时的最早恢复时间（`YYYY-MM-DD HH:MM:SS+08:00`），便于直接排期 |
+| `retry_after_seconds` | 距离最早恢复的剩余秒数 |
+| `message` | 可直接透传给日志或用户的中文结论 |
+| `windows["5h"]` / `["7d"]` | `{remaining_pct, resets_at}`，配合 `cooldown` 与 `limit_reached` 判断单号可用性 |
+
+---
+
+## 全部 CLI 命令速查
+
+全局选项（`--home`、`--auth`、`--usage-url`、`--quota-ttl`、`--issuer` 等）放在子命令之前：
+
+```bash
+python3 -m codex_switcher login [别名] [--device-auth]
+python3 -m codex_switcher save [别名]
+python3 -m codex_switcher list
+python3 -m codex_switcher status
+python3 -m codex_switcher probe [别名]
+python3 -m codex_switcher switch <别名> [--force] [--allow-untracked]
+python3 -m codex_switcher switch --auto [--force]
+python3 -m codex_switcher sync
+python3 -m codex_switcher refresh <别名> [--force]
+python3 -m codex_switcher edit <别名> [--note '备注'] [--priority 10] [--rename 新名]
+python3 -m codex_switcher enable <别名>
+python3 -m codex_switcher disable <别名>
+python3 -m codex_switcher remove <别名>
+python3 -m codex_switcher serve [--port 18765] [--refresh-interval 1800] [--token <密码>]
+python3 -m codex_switcher daemon [--interval 30] [--once] [--dry-run]
+python3 -m codex_switcher launchd-plist [--mode serve|daemon]
+```
+
+---
+
+## HTTP API 一览
+
+仅 `GET /`、`GET /static/app.css`、`GET /static/app.js` 公开；配置 `--token` 后下表所有接口均需 Bearer 鉴权，请求体最大 256 KiB。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /health` | 健康检查 |
+| `GET /status` | 当前活跃账号、设置与全局恢复状态 |
+| `GET /profiles` | 全部已归档账号列表 |
+| `POST /quota/refresh` | 直查官方实时额度：`{}` 刷全部，`{"name":"..."}` 刷单号 |
+| `POST /switch` | 自动或指定切号：`{"auto":true}` 或 `{"name":"...","force":false}` |
+| `POST /settings` | 持久化更新 `auto_switch`（布尔）与 `refresh_minutes`（0–1440 整数） |
+| `POST /sync` | 将 `~/.codex/auth.json` 最新登录态回存至当前档案 |
+| `POST /daemon/check` | 立即执行一轮守护巡检（支持 `{"dry_run":true}`） |
+| `POST /profiles/save` / `/profiles/import` | 归档当前登录或导入完整 `auth.json` |
+| `POST /profiles/{name}/update` | 更新 `rename`、`note`、`priority`、`enabled` |
+| `POST /profiles/{name}/refresh` | 轮换备用档案 OAuth 凭据（活跃档案需 `force: true`） |
+| `DELETE /profiles/{name}` | 删除归档档案（保留当前 `~/.codex/auth.json`） |
+| `POST /login/start`、`GET /login/status/{id}`、`POST /login/cancel/{id}` | 启动、轮询或取消隔离登录任务 |
+
+---
+
+## macOS 开机常驻（launchd）
+
+内置 `launchd-plist` 默认生成 `serve` 模式的用户级常驻配置（含 `RunAtLoad` 与 `KeepAlive`，日志写入 `~/.codex-switcher/server.log`）：
+
+```bash
+umask 077
+mkdir -p "$HOME/Library/LaunchAgents" "${CODEX_SWITCHER_HOME:-$HOME/.codex-switcher}"
+agent="$HOME/Library/LaunchAgents/local.codex-switcher.plist"
+python3 -m codex_switcher launchd-plist --port 18765 --refresh-interval 1800 > "$agent"
+plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
+launchctl print "gui/$(id -u)/local.codex-switcher"
+```
+
+停止或卸载常驻服务：
+
+```bash
+launchctl bootout "gui/$(id -u)/local.codex-switcher"
+```
+
+> 如仅需无 Web/HTTP 的旧版后台巡检模式，可传 `--mode daemon --interval 30`。
+
+---
+
+## 安全设计与数据目录
+
+- **监听与隔离**：服务仅绑定 `127.0.0.1`，校验 `Host` 与同源 `Origin`，Web 页启用严格 CSP（`'self'`），所有 API 与页面绝不回显任何 token 原文。
+- **权限与原子写入**：默认数据目录为 `~/.codex-switcher`（可通过 `--home` 或 `CODEX_SWITCHER_HOME` 指定），目录权限 `0700`，档案文件权限 `0600`，所有写入使用 `flock` 文件锁 + 临时文件 `os.replace` 原子落盘。
+- **严禁同步或上传数据目录**：`~/.codex-switcher/profiles/*.json` 包含明文 OAuth 凭据，切勿纳入 Git 或云盘同步。
+
+---
+
+## 项目结构与测试
+
+```text
+codex_switcher/
+├── __main__.py   # CLI 入口与 launchd-plist 生成
+├── api.py        # 本机 HTTP 服务、鉴权与后台定时刷新线程
+├── core.py       # Store 核心协调层（档案 CRUD、探测、切号、设置）
+├── policy.py     # 纯策略逻辑（候选排序、耗尽判定、最早恢复计算）
+├── quota.py      # 官方实时额度抓取与东八区时间格式化
+├── oauth.py      # OAuth refresh_token 刷新（自动遵循系统/环境代理）
+├── login.py      # 隔离目录 Codex 浏览器/设备码登录
+├── claims.py     # JWT 身份解析与自动命名
+├── storage.py    # 原子落盘、文件锁与输入校验
+└── web/          # 零构建前端（index.html / app.css / app.js）
+tests/            # 单元测试（临时目录 + 回环 mock 服务，不触碰真实凭据）
+```
+
+运行全部单元测试：
+
+```bash
+python3 -m unittest discover -s tests -v
+```

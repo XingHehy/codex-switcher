@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-switcher"
+version = "0.0.1"
+requires-python = ">=3.12"
+description = "Local Codex profile and quota manager"
+
+[project.scripts]
+codex-switcher = "codex_switcher.__main__:main"
+
+[tool.setuptools]
+packages = ["codex_switcher"]
+
+[tool.setuptools.package-data]
+codex_switcher = ["web/index.html", "web/app.css", "web/app.js"]

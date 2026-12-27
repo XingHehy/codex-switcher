@@ -1,0 +1,400 @@
+"use strict";
+const SVG_NS="http://www.w3.org/2000/svg";
+const PROJECT_DIR=document.body.dataset.projectDir;
+const PYTHON_BIN=document.body.dataset.pythonBin;
+const AUTH_REQUIRED=document.body.dataset.authRequired==="1";
+const $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
+const svgEl=(tag,attrs)=>{const n=document.createElementNS(SVG_NS,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));return n};
+function toDate(t){
+  if(t==null)return null;
+  const d=typeof t==="number"?new Date(t*1000):new Date(String(t).replace(" ","T"));
+  return Number.isNaN(d.getTime())?null:d;
+}
+function when(t){
+  const d=toDate(t);
+  if(!d)return "未知";
+  const mm=d.getMonth()+1,dd=d.getDate();
+  const hh=String(d.getHours()).padStart(2,"0"),mi=String(d.getMinutes()).padStart(2,"0");
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+function countdown(t){
+  const d=toDate(t);
+  if(!d)return "";
+  const diff=Math.floor((d.getTime()-Date.now())/1000);
+  if(diff<=0)return "已重置";
+  const days=Math.floor(diff/86400),h=Math.floor((diff%86400)/3600),m=Math.floor((diff%3600)/60);
+  if(days>0)return `${days}天${h}小时后`;
+  if(h>0)return `${h}小时${m}分后`;
+  return `${Math.max(1,m)}分钟后`;
+}
+const reasons={inactive_key:"额度属于其他空间",quota_unavailable:"暂无有效额度",unknown_or_ambiguous_key:"额度未匹配档案",older_observation:"忽略旧额度",quota_available:"额度未触发切换",no_available_profile:"没有可用备用档案",min_interval:"尚在最小切换间隔内",all_exhausted:"所有已启用账号均已用完",all_exhausted_earliest_reset:"所有账号均已用完，已切至最快恢复账号"};
+let toastTimer=null;
+function message(text,kind="ok",sticky=false){
+  const t=$("toast");
+  clearTimeout(toastTimer);
+  if(!text){t.className="";return}
+  t.textContent=text;
+  t.className="show"+(kind==="bad"?" bad":kind==="ok"?" ok":"");
+  if(!sticky)toastTimer=setTimeout(()=>{t.className=""},3800);
+}
+$("toast").onclick=()=>{clearTimeout(toastTimer);$("toast").className=""};
+async function api(path,data,method=data?"POST":"GET"){
+  const headers={}, token=sessionStorage.getItem("switcher");
+  if(token)headers.Authorization="Bearer "+token;
+  if(data)headers["Content-Type"]="application/json";
+  let res;
+  try{res=await fetch(path,{method,headers,body:JSON.stringify(data)})}
+  catch{throw "连接失败，请检查本地服务"}
+  if(res.status===401){
+    sessionStorage.removeItem("switcher");
+    openAuth("访问密码错误或已失效，请重新输入");
+    throw "需要输入正确的访问密码";
+  }
+  const json=await res.json();
+  if(!json.ok)throw json.error;
+  return json.data;
+}
+function ringColor(win,cooling,isFive,dark){
+  if(!win)return dark?"#ffffff22":"#dde5ea";
+  if(cooling||win.remaining_pct<=0)return dark?"#f87171":"#dc2626";
+  if(win.remaining_pct<=15)return dark?"#fbbf24":"#d97706";
+  return isFive?(dark?"#49d5b1":"#0ea589"):(dark?"#60a5fa":"#3b82f6");
+}
+function dualRings(p,dark=false){
+  const size=dark?62:54,cx=size/2,cy=size/2;
+  const r5=dark?25:21.5,r7=dark?15.5:13,sw=dark?6:5.2;
+  const w5=p?.windows?.["5h"],w7=p?.windows?.["7d"];
+  const unlim5=!w5&&!!w7,unlim7=!w7&&!!w5;
+  const cool5=!!(p&&(p.cooldown?.includes("5h")||(p.limit_reached&&w5&&w5.remaining_pct<=0)));
+  const cool7=!!(p&&(p.cooldown?.includes("7d")||(p.limit_reached&&w7&&w7.remaining_pct<=0)));
+  const c5=unlim5?(dark?"#49d5b1":"#0ea589"):ringColor(w5,cool5,true,dark);
+  const c7=unlim7?(dark?"#60a5fa":"#3b82f6"):ringColor(w7,cool7,false,dark);
+  const track=dark?"#ffffff20":"#e6edf2";
+  const svg=svgEl("svg",{width:size,height:size,viewBox:`0 0 ${size} ${size}`,class:"ring-svg","aria-hidden":"true"});
+  function addRing(r,win,color,unlimited){
+    const circ=2*Math.PI*r;
+    svg.append(svgEl("circle",{cx,cy,r,fill:"none",stroke:track,"stroke-width":sw}));
+    if(win||unlimited){
+      const pct=unlimited?100:Math.max(0,Math.min(100,win.remaining_pct));
+      const dash=(pct/100)*circ;
+      svg.append(svgEl("circle",{cx,cy,r,fill:"none",stroke:color,"stroke-width":sw,"stroke-linecap":"round",
+        "stroke-dasharray":`${dash.toFixed(2)} ${circ.toFixed(2)}`,transform:`rotate(-90 ${cx} ${cy})`}));
+    }
+  }
+  addRing(r5,w5,c5,unlim5);
+  addRing(r7,w7,c7,unlim7);
+  return {svg,c5,c7,w5,w7,cool5,cool7,unlim5,unlim7};
+}
+function quotaBlock(p,dark=false){
+  const wrap=el("div",null,"quota-cell");
+  const {svg,c5,c7,w5,w7,cool5,cool7,unlim5,unlim7}=dualRings(p,dark);
+  const lines=el("div",null,"quota-lines");
+  function addLine(label,win,color,cooling,unlimited){
+    const line=el("div",null,"q-line"+(cooling?" cool":""));
+    const dot=el("span",null,"q-dot");dot.style.background=color;
+    line.append(dot,el("span",label+" 余量"));
+    if(win){
+      const pct=Number(win.remaining_pct.toFixed(1))+"%";
+      const cd=countdown(win.resets_at);
+      line.append(el("span",pct,"q-pct"),
+        el("span","，重置 "+when(win.resets_at)+(cd?" ("+cd+")":""),"q-reset"));
+    }else if(unlimited){
+      line.append(el("span","无限制","q-pct"));
+    }else{
+      line.append(el("span","—","q-pct"));
+    }
+    lines.append(line);
+  }
+  addLine("5h",w5,c5,cool5,unlim5);
+  addLine("7d",w7,c7,cool7,unlim7);
+  wrap.append(svg,lines);
+  return wrap;
+}
+function planLabel(p){
+  const plan=p.plan_type||p.plan||"套餐未知";
+  return p.plan&&p.plan!==plan?plan+" · "+p.plan:plan;
+}
+function row(p){
+  const tr=document.createElement("tr");
+  const tdAcc=document.createElement("td");
+  const nameLine=el("div",null,"acc-name");
+  nameLine.append(el("b",p.name));
+  if(p.active)nameLine.append(el("em","当前"));
+  if(p.limit_reached||(p.cooldown&&p.cooldown.length))nameLine.append(el("em","已用完 / 冷却中","warn"));
+  tdAcc.append(nameLine);
+  const meta=el("div",null,"acc-meta");
+  meta.append(el("code",p.account_key),el("small",p.masked_email||"邮箱未知"),el("small",planLabel(p)));
+  tdAcc.append(meta);
+  if(p.note)tdAcc.append(el("div",p.note,"acc-note"));
+  if(p.quota_error)tdAcc.append(el("small","探测失败："+p.quota_error,"danger"));
+
+  const tdQuota=document.createElement("td");
+  tdQuota.append(quotaBlock(p,false));
+
+  const tdState=document.createElement("td");
+  tdState.append(el("em",p.enabled?"已启用":"已停用",p.enabled?"":"off"));
+  tdState.append(el("small","优先级 "+p.priority));
+  if(p.fetched_at)tdState.append(el("small","更新 "+when(p.fetched_at)));
+
+  const tdOps=document.createElement("td");
+  const ops=el("div",null,"ops");
+  function btn(text,fn,disabled=false,cls="",tip=""){
+    const b=el("button",text,cls);b.disabled=disabled;b.onclick=fn;if(tip)b.title=tip;ops.append(b);return b;
+  }
+  const url="/profiles/"+p.name;
+  btn("切换",()=>{
+    if(p.limit_reached||(p.cooldown&&p.cooldown.length)){
+      if(!confirm("档案 "+p.name+" 当前无可用额度，确定要强制切换吗？"))return;
+      return act("/switch",{name:p.name,force:true});
+    }
+    return act("/switch",{name:p.name});
+  },p.active);
+  btn("刷新额度",()=>act("/quota/refresh",{name:p.name},"POST","正在刷新 "+p.name+" 实时额度…"),false,"","直查该账号最新 5h/7d 余量");
+  btn("刷新令牌",()=>act(url+"/refresh",{force:false},"POST","正在刷新 "+p.name+" OAuth 令牌…"),p.active,"",p.active?"活跃账号由 Codex 自动刷新令牌":"主动轮换该备用账号的 OAuth refresh_token");
+  btn(p.enabled?"停用":"启用",()=>act(url+"/update",{enabled:!p.enabled}));
+  btn("编辑",()=>edit(p));
+  btn("删除",()=>{if(confirm("删除档案 "+p.name+"？此操作不可恢复，当前登录文件保留。"))act(url,undefined,"DELETE")},false,"danger");
+  tdOps.append(ops);
+
+  tr.append(tdAcc,tdQuota,tdState,tdOps);
+  return tr;
+}
+async function load(){
+  const [status,profiles]=await Promise.all([api("/status"),api("/profiles")]);
+  const p=status.active;
+  $("active").textContent=p?.name||"未归档";
+  const parts=p?[p.masked_email,planLabel(p),p.account_key].filter(Boolean):[];
+  if(p&&(p.limit_reached||(p.cooldown&&p.cooldown.length)))parts.push("已用完 / 冷却中");
+  if(p?.quota_error)parts.push("探测失败："+p.quota_error);
+  $("detail").textContent=p?parts.join(" · "):"可从当前登录新增档案";
+  $("ovQuota").replaceChildren(quotaBlock(p,true));
+  const autoOn=!!status.auto_switch;
+  $("autoSwitchToggle").checked=autoOn;
+  $("autoSwitchText").textContent=autoOn?"开":"关";
+  const mins=typeof status.refresh_minutes==="number"?status.refresh_minutes:30;
+  const sel=$("refreshInterval");
+  if(![...sel.options].some(o=>Number(o.value)===mins)){
+    const opt=document.createElement("option");opt.value=String(mins);opt.textContent=mins+" 分钟";sel.append(opt);
+  }
+  sel.value=String(mins);
+  const latestFetch=profiles.reduce((m,x)=>x.fetched_at&&x.fetched_at>m?x.fetched_at:m,0);
+  $("last").textContent=(mins>0?`后台每 ${mins} 分钟刷新`:"后台定时刷新已关闭")+" · 上次更新 "+when(latestFetch||status.daemon?.checked_at||null);
+  $("count").textContent="账号列表 · "+profiles.length;
+  if(profiles.length){
+    $("list").replaceChildren(...profiles.map(row));
+  }else{
+    const tr=document.createElement("tr"),td=el("td","暂无已归档账号，请点击右上角「＋ 新增账号」","empty");
+    td.colSpan=4;tr.append(td);$("list").replaceChildren(tr);
+  }
+  return profiles;
+}
+let busy=false;
+async function act(path,data,method,pendingText="正在处理…"){
+  if(busy)return;
+  busy=true;
+  try{
+    if(path)message(pendingText,"info",true);
+    const result=path?await api(path,data,method):null;
+    $("dialog").close();
+    const profiles=await load();
+    const doneText=result?.message||reasons[result?.reason]||(result?.action==="switch"?"已切换至 "+result.active:path==="/quota/refresh"?(data?.name?"已刷新 "+data.name+" 实时额度":"已刷新全部实时额度"):path?.endsWith("/refresh")?"已刷新 OAuth 令牌":path?"操作完成":"");
+    if(doneText)message(doneText,"ok");
+    return profiles;
+  }catch(err){
+    const text=typeof err==="string"?err:"操作失败，请重试";
+    if(path==="/switch"&&data?.name&&!data.force&&text.includes("--force")&&confirm(text+"\n\n是否强制切换？")){
+      busy=false;
+      return act("/switch",{...data,force:true},method,pendingText);
+    }
+    if($("dialog").open)$("problem").textContent=text;
+    else message(text,"bad");
+  }finally{busy=false}
+}
+let editing;
+function edit(profile){
+  editing=profile?.name;
+  $("editor").reset();$("problem").textContent="";
+  $("create").hidden=!!editing;$("modify").hidden=!editing;
+  $("title").textContent=editing?"编辑档案":"新增账号";
+  $("alias").required=!!editing;
+  $("alias").value=editing||"";$("rank").value=profile?.priority??100;$("note").value=profile?.note||"";
+  $("mode").onchange();$("dialog").showModal();
+}
+$("mode").onchange=()=>{
+  const v=$("mode").value;
+  $("importBox").hidden=v!=="import";
+  const login=!editing&&["login","device"].includes(v);
+  $("modify").hidden=!editing&&!login;
+  $("submit").textContent=login?"开始登录":v==="save"?"扫描并保存":"保存";
+  $("file").value=$("raw").value="";
+};
+$("editor").onsubmit=async event=>{
+  event.preventDefault();
+  const name=$("alias").value.trim();
+  if(editing)return act("/profiles/"+editing+"/update",{rename:name,note:$("note").value,priority:Number($("rank").value)});
+  if(["login","device"].includes($("mode").value))return signIn(name);
+  if($("mode").value==="save")return act("/profiles/save",{name});
+  try{
+    const file=$("file").files[0];
+    const text=file?await file.text():$("raw").value;
+    const auth=JSON.parse(text);
+    return act("/profiles/import",{name,auth});
+  }catch{$("problem").textContent="请选择文件或粘贴有效的 auth.json 内容"}
+  finally{$("raw").value=$("file").value=""}
+};
+$("dialog").onclose=()=>$("editor").reset();
+let signing=false,jobId;
+async function signIn(name){
+  if(signing)return;
+  signing=true;
+  $("problem").textContent="";
+  $("progress").hidden=false;
+  $("step").textContent="正在启动 Codex…";
+  const fields=["alias","note","rank","mode","submit","cancel"];
+  fields.forEach(id=>$(id).disabled=true);
+  try{
+    let job=await api("/login/start",{name,device_auth:$("mode").value==="device",
+      note:$("note").value,priority:Number($("rank").value)});
+    jobId=job.job_id;
+    $("cancel").disabled=false;
+    $("cancel").textContent="取消登录";
+    while(job.status==="running"){
+      $("step").textContent=job.device_code?"在官方页面输入以下设备码，请勿转发":"请在浏览器完成登录并选择空间…";
+      if(job.url){$("link").href=job.url;$("link").hidden=false}
+      $("code").textContent=job.device_code||"";
+      await new Promise(resolve=>setTimeout(resolve,750));
+      job=await api("/login/status/"+jobId);
+    }
+    if(job.status==="success"){
+      $("dialog").close();
+      await load();
+      message("登录成功，已保存档案 "+job.name,"ok");
+    }else if(job.status==="cancelled"){
+      $("dialog").close();message("登录已取消","info");
+    }else throw job.error||(job.status==="timeout"?"登录超时，请重试":"登录失败");
+  }catch(err){
+    $("problem").textContent=typeof err==="string"?err:"登录状态获取失败";
+  }finally{
+    signing=false;jobId=null;
+    $("progress").hidden=$("link").hidden=true;
+    $("link").removeAttribute("href");$("code").textContent="";
+    $("cancel").textContent="取消";
+    fields.forEach(id=>$(id).disabled=false);
+  }
+}
+$("cancel").onclick=async()=>{
+  if(!signing)return $("dialog").close();
+  if(!jobId)return;
+  $("step").textContent="正在取消…";
+  try{await api("/login/cancel/"+jobId,{})}
+  catch{$("problem").textContent="取消失败，请检查服务连接"}
+};
+$("dialog").oncancel=e=>{if(signing){e.preventDefault();$("cancel").click()}};
+$("add").onclick=()=>edit();
+$("reload").onclick=()=>act();
+$("probe").onclick=()=>act("/quota/refresh",{},"POST","正在刷新全部实时额度…");
+$("auto").onclick=()=>act("/switch",{auto:true},"POST","正在检查额度并智能切号…");
+$("autoSwitchToggle").onchange=e=>{
+  const next=e.target.checked;
+  act("/settings",{auto_switch:next},"POST",next?"正在开启后台自动切号…":"正在关闭后台自动切号…");
+};
+$("refreshInterval").onchange=e=>{
+  const mins=Number(e.target.value);
+  act("/settings",{refresh_minutes:mins},"POST",mins===0?"正在关闭后台定时刷新…":`正在设置每 ${mins} 分钟刷新…`);
+};
+function openAuth(errMsg=""){
+  $("authErr").textContent=errMsg;
+  $("authPass").value="";
+  if(!$("authDialog").open)$("authDialog").showModal();
+  $("authPass").focus();
+}
+if(AUTH_REQUIRED)$("lockBtn").hidden=false;
+$("lockBtn").onclick=()=>{
+  sessionStorage.removeItem("switcher");
+  openAuth("已锁定，请重新输入访问密码");
+};
+$("authDialog").oncancel=e=>e.preventDefault();
+$("authForm").onsubmit=async e=>{
+  e.preventDefault();
+  const pwd=$("authPass").value.trim();
+  if(!pwd)return;
+  sessionStorage.setItem("switcher",pwd);
+  $("authErr").textContent="";
+  try{
+    await api("/health");
+    $("authDialog").close();
+    const profiles=await act();
+    if(profiles){
+      const now=Date.now()/1000;
+      if(profiles.some(p=>p.enabled&&(!p.fetched_at||now-p.fetched_at>60))){
+        await act("/quota/refresh",{},"POST","正在自动刷新实时额度…");
+      }
+    }
+  }catch(err){
+    sessionStorage.removeItem("switcher");
+    $("authErr").textContent=typeof err==="string"?err:"访问密码错误，请重试";
+    $("authPass").select();
+  }
+};
+
+// Populate Agent HTTP API & CLI docs
+const BASE=location.origin;
+const CLI=`cd "${PROJECT_DIR}" && "${PYTHON_BIN}" -m codex_switcher`;
+$("baseUrl").textContent=BASE;
+$("httpHealth").textContent=`curl -sS ${BASE}/health`;
+$("httpStatus").textContent=`curl -sS ${BASE}/status`;
+$("httpList").textContent=`curl -sS ${BASE}/profiles`;
+$("httpProbe").textContent=`# 刷新全部已启用账号\ncurl -sS -X POST ${BASE}/quota/refresh -H "Content-Type: application/json" -d '{}'\n# 仅刷新单个账号\ncurl -sS -X POST ${BASE}/quota/refresh -H "Content-Type: application/json" -d '{"name":"<档案名>"}'`;
+$("httpAuto").textContent=`curl -sS -X POST ${BASE}/switch -H "Content-Type: application/json" -d '{"auto":true}'`;
+$("httpManual").textContent=`# 安全切换（目标无额度时拒绝）\ncurl -sS -X POST ${BASE}/switch -H "Content-Type: application/json" -d '{"name":"<档案名>"}'\n# 强制切换\ncurl -sS -X POST ${BASE}/switch -H "Content-Type: application/json" -d '{"name":"<档案名>","force":true}'`;
+$("cliStatus").textContent=`${CLI} status`;
+$("cliList").textContent=`${CLI} list`;
+$("cliProbe").textContent=`# 刷新全部已启用账号\n${CLI} probe\n# 仅刷新单个账号\n${CLI} probe <档案名>`;
+$("cliAuto").textContent=`${CLI} switch --auto`;
+$("cliManual").textContent=`# 安全切换\n${CLI} switch <档案名>\n# 强制切换\n${CLI} switch <档案名> --force`;
+
+let activeTab="http";
+function setTab(which){
+  activeTab=which;
+  const isHttp=which==="http";
+  $("tabHttp").classList.toggle("active",isHttp);
+  $("tabCli").classList.toggle("active",!isHttp);
+  $("tabHttp").setAttribute("aria-selected",String(isHttp));
+  $("tabCli").setAttribute("aria-selected",String(!isHttp));
+  $("panelHttp").hidden=!isHttp;
+  $("panelCli").hidden=isHttp;
+}
+$("tabHttp").onclick=()=>setTab("http");
+$("tabCli").onclick=()=>setTab("cli");
+
+async function copyText(text,okMsg="已复制"){
+  try{await navigator.clipboard.writeText(text);message(okMsg,"ok")}
+  catch{message("复制失败，请手动选中复制","bad")}
+}
+document.querySelectorAll("[data-copy]").forEach(b=>{
+  b.onclick=()=>copyText($(b.dataset.copy)?.textContent||"","已复制命令");
+});
+$("copyDoc").onclick=()=>{
+  const md=activeTab==="http"
+    ?`# Codex Switcher · HTTP API 调用指南（Agent）\n\n基础地址：${BASE}\n响应格式：成功 {"ok": true, "data": ...}（UTF-8 原文），失败 {"ok": false, "error": "..."}。\n若服务设置了 --token，请附带请求头 Authorization: Bearer <令牌>。\n\n## 1. 健康检查\n\`\`\`bash\n${$("httpHealth").textContent}\n\`\`\`\n\n## 2. 查看当前状态与恢复时间\n\`\`\`bash\n${$("httpStatus").textContent}\n\`\`\`\n\n## 3. 查看全部账号列表\n\`\`\`bash\n${$("httpList").textContent}\n\`\`\`\n\n## 4. 刷新实时额度（直查官方接口）\n\`\`\`bash\n${$("httpProbe").textContent}\n\`\`\`\n\n## 5. 自动切号（撞额度主入口）\n\`\`\`bash\n${$("httpAuto").textContent}\n\`\`\`\n\n## 6. 指定账号切号\n\`\`\`bash\n${$("httpManual").textContent}\n\`\`\`\n\n## 调度决策规则\n- data.all_exhausted == false 且 action == "switch"：已切至有余量账号 data.active，立即重开/续跑 Codex 会话。\n- data.all_exhausted == false 且 action == "stay"：当前账号仍有余量。\n- data.all_exhausted == true：所有启用账号均已耗尽，已切至最快恢复账号 data.active；暂停派活，按 data.retry_after_seconds / data.next_reset_iso（建议加 30-60s 缓冲）延后调度，并透传 data.message。\n- 切号仅对新启动或续跑的 Codex 会话生效；严禁直接手改 ~/.codex/auth.json。\n`
+    :`# Codex Switcher · CLI 调用指南（Agent）\n\n退出码 0 输出纯 JSON（无 ok/data 外层），退出码 1 输出 {"error": "..."}。\n\n## 1. 查看当前状态\n\`\`\`bash\n${$("cliStatus").textContent}\n\`\`\`\n\n## 2. 查看全部账号列表\n\`\`\`bash\n${$("cliList").textContent}\n\`\`\`\n\n## 3. 刷新实时额度\n\`\`\`bash\n${$("cliProbe").textContent}\n\`\`\`\n\n## 4. 自动切号（撞额度主入口）\n\`\`\`bash\n${$("cliAuto").textContent}\n\`\`\`\n\n## 5. 指定账号切号\n\`\`\`bash\n${$("cliManual").textContent}\n\`\`\`\n\n## 调度决策规则\n- all_exhausted == false 且 action == "switch"：已切至有余量账号 active，立即重开/续跑 Codex 会话。\n- all_exhausted == false 且 action == "stay"：当前账号仍有余量。\n- all_exhausted == true：所有启用账号均已耗尽，已切至最快恢复账号 active；暂停派活，按 retry_after_seconds / next_reset_iso（建议加 30-60s 缓冲）延后调度，并透传 message。\n- 切号仅对新启动或续跑的 Codex 会话生效；严禁直接手改 ~/.codex/auth.json。\n`;
+  copyText(md,activeTab==="http"?"已复制整份 HTTP API 文档":"已复制整份 CLI 文档");
+};
+
+(async()=>{
+  if(AUTH_REQUIRED&&!sessionStorage.getItem("switcher")){
+    openAuth();
+    return;
+  }
+  const profiles=await act();
+  if(!profiles)return;
+  const now=Date.now()/1000;
+  if(profiles.some(p=>p.enabled&&(!p.fetched_at||now-p.fetched_at>60))){
+    await act("/quota/refresh",{},"POST","正在自动刷新实时额度…");
+  }
+})();
+setInterval(()=>{
+  if(busy||signing||document.hidden||$("authDialog").open)return;
+  load().catch(()=>{});
+},60000);

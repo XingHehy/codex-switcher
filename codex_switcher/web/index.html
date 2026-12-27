@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Switcher</title>
+<link rel="stylesheet" href="/static/app.css">
+<script defer src="/static/app.js"></script>
+</head>
+<body data-project-dir="__PROJECT_DIR__" data-python-bin="__PYTHON__" data-auth-required="__AUTH_REQUIRED__">
+<div id="toast" role="status" aria-live="polite"></div>
+<main>
+<header><h1>Codex <span class="subtitle">Switcher</span></h1>
+<div class="toolbar"><button type="button" id="lockBtn" hidden>锁定退出</button></div></header>
+<section id="overview">
+<div class="ov-main"><small>当前活跃档案</small><strong id="active">—</strong><small id="detail"></small></div>
+<div class="ov-quota" id="ovQuota"></div>
+<div class="toolbar">
+<button id="auto" class="primary" title="立即执行一次：当前号仍有额度则不动，用完则切至最优或最快恢复号">立即智能切号</button>
+<button id="probe">刷新全部额度</button>
+<label class="switch-ctl" title="默认关闭：仅定时刷新额度；开启后定时巡检发现耗尽时自动切号">
+<input type="checkbox" id="autoSwitchToggle">
+<span>后台自动切号：<b id="autoSwitchText">关</b></span>
+</label>
+<label class="interval-ctl" title="设置后台定时刷新全部账号实时额度的间隔">
+<span>定时刷新</span>
+<select id="refreshInterval" aria-label="后台定时刷新间隔">
+<option value="0">关闭</option>
+<option value="5">5 分钟</option>
+<option value="15">15 分钟</option>
+<option value="30" selected>30 分钟</option>
+<option value="60">60 分钟</option>
+<option value="120">120 分钟</option>
+</select>
+</label>
+<small id="last"></small>
+</div>
+</section>
+<header><h2 id="count">账号列表</h2><div class="toolbar"><button id="reload">更新列表</button><button class="primary" id="add">＋ 新增账号</button></div></header>
+<div class="table-wrap">
+<table>
+<thead><tr><th>账号</th><th>实时额度（外环 5h · 内环 7d）</th><th>状态</th><th>操作</th></tr></thead>
+<tbody id="list"></tbody>
+</table>
+</div>
+<small class="profile-help">优先级数值越小越靠前。停用仅影响自动选号。额度直查自官方实时接口；「刷新额度」查最新余量，「刷新令牌」主动轮换备用号 OAuth 凭据。</small>
+
+<section class="docs" aria-label="Agent 调用文档">
+<div class="docs-head">
+<div>
+<h3>Agent 调用文档（查询 · 刷新 · 自动切号）</h3>
+<small>面向自动化 Agent / 调度脚本，仅含查询与切号接口，不含人工管理操作。</small>
+</div>
+<div class="toolbar">
+<div class="tabs" role="tablist">
+<button type="button" class="tab active" id="tabHttp" role="tab" aria-selected="true">HTTP API</button>
+<button type="button" class="tab" id="tabCli" role="tab" aria-selected="false">CLI 命令</button>
+</div>
+<button type="button" id="copyDoc">复制当前文档给 Agent</button>
+</div>
+</div>
+
+<div class="docs-body" id="panelHttp" role="tabpanel">
+<p class="docs-lead">基础地址：<code id="baseUrl"></code>。成功返回 <code>{"ok": true, "data": ...}</code>（UTF-8 原文无转码），失败返回 <code>{"ok": false, "error": "..."}</code>。如启用了 <code>--token</code>，所有请求须加请求头 <code>Authorization: Bearer &lt;令牌&gt;</code>。</p>
+<div class="docs-grid">
+<div class="doc-card">
+<div class="doc-head"><span>1. 健康检查</span><button type="button" data-copy="httpHealth">复制</button></div>
+<div class="doc-desc">确认本地服务存活，返回 <code>{"healthy": true}</code>。</div>
+<pre class="doc-code" id="httpHealth"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>2. 查看当前状态与全局恢复时间</span><button type="button" data-copy="httpStatus">复制</button></div>
+<div class="doc-desc">返回当前活跃账号、<code>auto_switch</code> 开关及 <code>all_exhausted</code> / <code>next_reset_iso</code>。</div>
+<pre class="doc-code" id="httpStatus"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>3. 查看全部账号列表</span><button type="button" data-copy="httpList">复制</button></div>
+<div class="doc-desc">返回全部归档账号的 5h/7d 余量、冷却与优先级数组（缓存按上方设定间隔在后台自动刷新）。</div>
+<pre class="doc-code" id="httpList"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>4. 刷新实时额度（全部 / 单号）</span><button type="button" data-copy="httpProbe">复制</button></div>
+<div class="doc-desc">直查 OpenAI 官方接口拉取最新 5h/7d 真值；传 <code>{"name":"&lt;档案名&gt;"}</code> 可只查单个号。</div>
+<pre class="doc-code" id="httpProbe"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>5. 自动切号（Agent 主入口）</span><button type="button" data-copy="httpAuto">复制</button></div>
+<div class="doc-desc">有额度保持不动；耗尽则切最优可用号；全耗尽自动切最快恢复号并返回倒计时。</div>
+<pre class="doc-code" id="httpAuto"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>6. 指定账号切号（安全 / 强制）</span><button type="button" data-copy="httpManual">复制</button></div>
+<div class="doc-desc">目标无额度时默认拒绝并提示恢复时间；需强切时加 <code>"force":true</code>。</div>
+<pre class="doc-code" id="httpManual"></pre>
+</div>
+</div>
+<div class="docs-sub">
+<h4>关键返回字段与 Agent 调度规则</h4>
+<table class="docs-table">
+<thead><tr><th>字段</th><th>含义与判断方式</th></tr></thead>
+<tbody>
+<tr><td><code>all_exhausted</code></td><td><code>false</code> 表示有可用账号（<code>action=="switch"</code> 立即重开/续跑会话；<code>action=="stay"</code> 说明当前号仍有余量）。<code>true</code> 表示所有启用号均已用完，已自动切至最快恢复账号 <code>active</code>。</td></tr>
+<tr><td><code>next_reset_at</code> / <code>next_reset_iso</code></td><td>全耗尽时的最早恢复时间（东八区 <code>YYYY-MM-DD HH:MM:SS+08:00</code>，无需换算），据此排期下一次派活（建议额外加 30–60 秒缓冲）。</td></tr>
+<tr><td><code>retry_after_seconds</code> / <code>message</code></td><td>距离恢复的剩余秒数与可直接透传给日志/用户的中文说明。</td></tr>
+<tr><td><code>windows["5h"]</code> / <code>windows["7d"]</code></td><td><code>{remaining_pct, resets_at}</code>（<code>resets_at</code> 为 <code>YYYY-MM-DD HH:MM:SS+08:00</code>）；结合 <code>cooldown</code> 非空或 <code>limit_reached==true</code> 判定该号不可用。</td></tr>
+</tbody>
+</table>
+<ul class="docs-list">
+<li><strong>生效时机</strong>：切号原子替换 <code>~/.codex/auth.json</code>，仅对<strong>新启动或重启/续跑的 Codex 会话</strong>生效；正在运行的旧进程内存仍持有旧令牌。</li>
+<li><strong>安全边界</strong>：严禁直接手改 <code>~/.codex/auth.json</code>（会丢新轮换的 <code>refresh_token</code>）；所有接口均脱敏，不会返回任何令牌原文。</li>
+</ul>
+</div>
+</div>
+
+<div class="docs-body" id="panelCli" role="tabpanel" hidden>
+<p class="docs-lead">本地 HTTP 服务未启动时可直接调用 CLI。成功时退出码 <code>0</code> 并直接输出纯 JSON（无 <code>ok/data</code> 外层）；失败时退出码 <code>1</code> 并输出 <code>{"error":"..."}</code>。以下命令均带完整路径，可在任意目录直接运行：</p>
+<div class="docs-grid">
+<div class="doc-card">
+<div class="doc-head"><span>1. 查看当前状态</span><button type="button" data-copy="cliStatus">复制</button></div>
+<div class="doc-desc">输出当前活跃账号、<code>all_exhausted</code>、<code>next_reset_iso</code> 与中文提示。</div>
+<pre class="doc-code" id="cliStatus"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>2. 查看全部账号列表</span><button type="button" data-copy="cliList">复制</button></div>
+<div class="doc-desc">输出所有归档账号的余量、冷却、优先级与状态数组。</div>
+<pre class="doc-code" id="cliList"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>3. 刷新实时额度（全部 / 单号）</span><button type="button" data-copy="cliProbe">复制</button></div>
+<div class="doc-desc">直查官方接口获取最新 5h/7d 真值；末尾追加档案名可只查单个号。</div>
+<pre class="doc-code" id="cliProbe"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>4. 自动切号（Agent 主入口）</span><button type="button" data-copy="cliAuto">复制</button></div>
+<div class="doc-desc">有额度不动；用完切有余量号；全耗尽切最快恢复号并输出 <code>retry_after_seconds</code> 与 <code>message</code>。</div>
+<pre class="doc-code" id="cliAuto"></pre>
+</div>
+<div class="doc-card">
+<div class="doc-head"><span>5. 指定账号切号（安全 / 强制）</span><button type="button" data-copy="cliManual">复制</button></div>
+<div class="doc-desc">目标无额度时默认报错并提示恢复时间；强切加 <code>--force</code>。</div>
+<pre class="doc-code" id="cliManual"></pre>
+</div>
+</div>
+<div class="docs-sub">
+<h4>CLI 调度说明</h4>
+<ul class="docs-list">
+<li><strong>撞额度闭环</strong>：直接运行 <code>switch --auto</code> → 读取输出 JSON 的 <code>all_exhausted</code>：为 <code>false</code> 则立即续跑/新开 Codex 会话；为 <code>true</code> 则暂停派活，按 <code>retry_after_seconds</code> / <code>next_reset_iso</code> 延后排期并透传 <code>message</code>。</li>
+<li><strong>字段一致</strong>：CLI 输出字段（<code>active</code>、<code>windows</code>、<code>cooldown</code>、<code>limit_reached</code>、<code>all_exhausted</code>、<code>next_reset_at</code>、<code>next_reset_iso</code>、<code>retry_after_seconds</code>、<code>message</code>）与 HTTP 接口的 <code>data</code> 完全一致。</li>
+<li><strong>生效时机</strong>：切号对新启动或续跑的 Codex 会话立即生效，严禁绕过工具直接覆写 <code>~/.codex/auth.json</code>。</li>
+</ul>
+</div>
+</div>
+</section>
+<footer class="site-footer">
+<span>Codex Switcher · 仅监听本机回环地址</span>
+<a href="https://github.com/XingHehy/codex-switcher" target="_blank" rel="noopener noreferrer">GitHub · XingHehy/codex-switcher ↗</a>
+</footer>
+</main>
+<dialog id="dialog">
+<form id="editor" autocomplete="off">
+<h2 id="title"></h2>
+<label>档案别名<input id="alias" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" placeholder="可选，留空自动识别"></label>
+<div id="create">
+<label>录入方式<select id="mode"><option value="login">一键浏览器登录（推荐）</option><option value="device">设备码登录</option><option value="save">扫描本地当前账号</option><option value="import">导入 auth.json（选择文件或粘贴）</option></select></label>
+<div hidden id="importBox">
+<label>选择 auth.json 文件<input type="file" id="file" accept=".json,application/json"></label>
+<label>或粘贴 auth.json 内容<input type="password" id="raw" autocomplete="new-password" placeholder="粘贴后内容隐藏（与上方文件二选一）"></label>
+</div>
+<small>保存和登录会更新同一空间的已有档案，不切换当前登录。</small>
+<div id="progress" role="status" hidden>
+<p id="step"></p><a id="link" hidden target="_blank" rel="noopener noreferrer">打开 ChatGPT 官方授权页面 ↗</a>
+<strong id="code"></strong>
+</div>
+</div>
+<div id="modify">
+<label>备注<textarea id="note" maxlength="500" placeholder="请勿填写任何密钥"></textarea></label>
+<label>优先级<input id="rank" type="number" min="0" max="9999" required value="100"></label>
+</div>
+<p class="danger" id="problem" role="alert"></p>
+<footer><button type="button" id="cancel">取消</button><button class="primary" id="submit">保存</button></footer>
+</form>
+</dialog>
+<dialog id="authDialog">
+<form id="authForm" autocomplete="off">
+<h2>需要访问密码</h2>
+<small>服务端已启用访问密码（--token），请输入密码解锁管理页面。</small>
+<label>访问密码<input id="authPass" type="password" required autocomplete="current-password" placeholder="请输入访问密码"></label>
+<p class="danger" id="authErr" role="alert"></p>
+<footer><button class="primary" type="submit">进入</button></footer>
+</form>
+</dialog>
+</body>
+</html>
