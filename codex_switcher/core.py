@@ -1,7 +1,7 @@
 import copy
 import time
 
-from . import claims, oauth, quota
+from . import claims, oauth, quota, warmup
 from .policy import Policy
 from .storage import Error, atomic, check, identity, key, locked, read, valid_name, validate_import
 
@@ -19,6 +19,8 @@ class Store:
         self.live_enabled = bool(self.usage_url)
 
     def run(self, command, **params):
+        if command == "warmup":
+            return self.warmup(**params)
         with locked(self.c.home):
             self.now = time.time()
             self.state = read(self.state_path) or {}
@@ -55,6 +57,7 @@ class Store:
         meta.update(account_id=aid, account_key=key(aid),
                     last_refresh=refreshed if quota.timestamp(refreshed) is not None else None)
         meta.setdefault("enabled", True)
+        meta.setdefault("warmup_enabled", True)
         meta.setdefault("note", "")
         meta.setdefault("priority", 100)
         meta.setdefault("windows", {})
@@ -78,7 +81,9 @@ class Store:
         }
         return dict(name=name, active=name == self.active, cooldown=cooldown, windows=windows,
                     **{k: meta.get(k) for k in ("account_key", "plan", "plan_type", "masked_email",
-                                                "enabled", "note", "priority",
+                                                "enabled", "note", "priority", "warmup_enabled",
+                                                "last_warmup_at", "last_warmup_status",
+                                                "last_warmup_reason", "last_warmup_slot",
                                                 "fetched_at", "last_refresh", "last_switch",
                                                 "limit_reached", "quota_error")})
 
@@ -118,17 +123,26 @@ class Store:
 
     def status(self):
         self.observe_quota()
-        return dict(active=self.summary(self.active) if self.active else None,
+        return dict(profiles=[self.summary(n) for n in sorted(self.meta)],
+                    next_warmup_at=warmup.next_at(self.state, self.now) if self.live_enabled else None,
+                    active=self.summary(self.active) if self.active else None,
                     last_switch=self.state.get("last_switch"), daemon=self.state.get("daemon"),
                     **self._settings(), **self._policy.status_fields())
 
     def _settings(self):
         default_mins = int(round(getattr(self.c, "refresh_interval", 1800) / 60))
-        return dict(auto_switch=bool(self.state.get("auto_switch", False)),
+        return dict(warmup_enabled=self.state.get("warmup_enabled", True),
+                    warmup_times=self.state.get("warmup_times", list(warmup.DEFAULT_TIMES)),
+                    auto_switch=bool(self.state.get("auto_switch", False)),
                     refresh_minutes=self.state.get("refresh_minutes", default_mins))
 
-    def settings(self, auto_switch=None, refresh_minutes=None):
+    def settings(self, auto_switch=None, refresh_minutes=None, warmup_enabled=None, warmup_times=None):
         parts = []
+        if warmup_enabled is not None:
+            check(type(warmup_enabled) is bool, "定时预热开关须为布尔值")
+            self.state["warmup_enabled"] = warmup_enabled
+        if warmup_times is not None:
+            self.state["warmup_times"] = warmup.normalize(warmup_times)
         if auto_switch is not None:
             check(type(auto_switch) is bool, "自动切号开关须为布尔值")
             self.state["auto_switch"] = auto_switch
@@ -187,9 +201,12 @@ class Store:
             result = self.edit(result["name"], note=note, priority=priority)
         return result
 
-    def edit(self, name, rename=None, note=None, priority=None, enabled=None):
+    def edit(self, name, rename=None, note=None, priority=None, enabled=None, warmup_enabled=None):
         check(name in self.meta, "档案不存在")
         changes = {}
+        if warmup_enabled is not None:
+            check(type(warmup_enabled) is bool, "账号预热开关须为布尔值")
+            changes["warmup_enabled"] = warmup_enabled
         if note is not None:
             check(isinstance(note, str) and len(note) <= 500, "备注最多 500 字")
             note.encode("utf-8")
@@ -282,6 +299,53 @@ class Store:
             if self.meta[n]["enabled"] and (force or not self._is_fresh(n)):
                 self._probe_one(n)
         return [self.summary(n) for n in sorted(self.meta)]
+
+    def warmup(self, name=None, force=False, slot=None, executor=None):
+        check(self.live_enabled, "未配置实时额度接口地址")
+        check(type(force) is bool, "强制预热须为布尔值")
+        profiles = self.run("list")
+        check(name is None or any(p["name"] == name for p in profiles), "档案不存在")
+        results = []
+        for p in profiles:
+            if name is not None and name != p["name"]:
+                continue
+            if name is None and not (p["enabled"] and p["warmup_enabled"]):
+                continue
+            # Recheck identity and eligibility under lock, then release it during exec.
+            result, doc = self.run("_prepare_warmup", profile=p, force=force, slot=slot)
+            if doc:
+                status, reason = warmup.invoke(executor or warmup.execute, doc)
+                result.update(status=status, reason=reason)
+                self.run("_finish_warmup", aid=identity(doc), result=result)
+            results.append(result)
+        return results
+
+    def _prepare_warmup(self, profile, force, slot):
+        name = profile["name"]
+        meta = self.meta.get(name)
+        result = dict(name=name, slot=slot, at=self.now, status="skipped", reason="disabled")
+        if not meta or meta["account_key"] != profile["account_key"]:
+            return result, None
+        if (meta.get("last_warmup_status") == "running"
+                and self.now - meta["last_warmup_at"] < 90):
+            return dict(result, reason="in_progress"), None
+        doc = None
+        if meta["enabled"] and meta["warmup_enabled"] and (not slot or self.state.get("warmup_enabled", True)):
+            if not self._probe_one(name):
+                result.update(status="failed", reason="quota_unavailable")
+            else:
+                result["reason"] = warmup.skip_reason(meta, time.time(), force)
+                if not result["reason"]:
+                    result.update(status="running", at=time.time())
+                    doc = self.auth if name == self.active else self.profiles[name]
+        self._finish_warmup(meta["account_id"], result)
+        return result, doc
+
+    def _finish_warmup(self, aid, result):
+        name = self.lookup(aid)
+        if name:
+            self.meta[name].update(last_warmup_at=result["at"], last_warmup_slot=result["slot"],
+                                   last_warmup_status=result["status"], last_warmup_reason=result["reason"])
 
     def _ensure_candidates_fresh(self, persist_profile=True):
         if not self.live_enabled:

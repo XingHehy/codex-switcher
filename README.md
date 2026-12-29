@@ -55,6 +55,15 @@ CODEX_SWITCHER_API_TOKEN="你的访问密码" python3 -m codex_switcher serve --
 
 ---
 
+## 5h 定时预热
+
+升级后重启 `serve` 并刷新管理页。默认每天东八区 **05:29、10:31、15:33、20:35** 检查所有启用且参与预热的账号。定时预热和各账号「参与预热」默认开启。顶部可编辑逗号分隔的时间并点击「保存时间」，清空后保存可取消全部时间点。只接受 24 小时制 `HH:MM`，自动去重、排序。
+
+- 仅 `serve` 在实时额度模式下每 15 秒检查一次，独立于定时刷新和自动切号。仅在目标分钟触发，先持久化当天时间点再执行，重启不重复，错过或中断不补发。
+- 「立即预热」和 `codex-switcher warmup [name] [--force]` 可在关闭定时后手动使用。省略名称处理所有参与的启用账号。每次先查实时额度，5h 已开始且未重置时跳过（`window_active`）。强制模式仅绕过此项。7d 耗尽或接口报告限额（`quota_exhausted`）、缺少 5h 数据、探测失败或账号停用时均不发模型请求。
+- 每次实际调用会消耗少量额度。需要可用的 Codex CLI（可用 `CODEX_BIN` 指定）和账号可用的 `gpt-6-luna` 模型。使用独立临时 `CODEX_HOME`、0600 凭据和空工作目录，执行只读、低推理强度的 `codex exec` 请求回复 `ok`，40 秒超时，结束后清理。不会切号或写入当前登录文件。备用账号按原有逻辑在 401 后刷新，子进程不携带可用刷新令牌。
+- CLI 和 HTTP 的结果数组逐账号返回 `name`、`at`、`slot`、`status`、`reason`。成功表示 CLI 正常结束，实际重置时间以之后的实时额度为准。账号行显示最近一次记录。
+
 ## Agent / 自动化接入
 
 当 Codex 会话撞上额度上限中断时，调度 Agent 只需调用一次自动切号接口：
@@ -112,6 +121,7 @@ python3 -m codex_switcher save [别名]
 python3 -m codex_switcher list
 python3 -m codex_switcher status
 python3 -m codex_switcher probe [别名]
+python3 -m codex_switcher warmup [别名] [--force]
 python3 -m codex_switcher switch <别名> [--force] [--allow-untracked]
 python3 -m codex_switcher switch --auto [--force]
 python3 -m codex_switcher sync
@@ -134,15 +144,16 @@ python3 -m codex_switcher launchd-plist [--mode serve|daemon]
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /health` | 健康检查 |
-| `GET /status` | 当前活跃账号、设置与全局恢复状态 |
+| `GET /status` | 当前活跃账号、设置与全局恢复状态，含 `warmup_enabled`、`warmup_times`、`next_warmup_at`（东八区 ISO 时间或 null）及 `profiles` 中各账号的 `warmup_enabled`、`last_warmup_at`（Unix 秒）、`last_warmup_status`、`last_warmup_reason`、`last_warmup_slot` |
 | `GET /profiles` | 全部已归档账号列表 |
 | `POST /quota/refresh` | 直查官方实时额度：`{}` 刷全部，`{"name":"..."}` 刷单号 |
 | `POST /switch` | 自动或指定切号：`{"auto":true}` 或 `{"name":"...","force":false}` |
-| `POST /settings` | 持久化更新 `auto_switch`（布尔）与 `refresh_minutes`（0–1440 整数） |
+| `POST /settings` | 持久化更新 `auto_switch`（布尔）、`refresh_minutes`（0–1440 整数）、`warmup_enabled`（布尔）、`warmup_times`（如 `["05:29","20:35"]` 或 `[]`） |
+| `POST /warmup` | `{}` 预热全部参与账号，或 `{"name":"work","force":false}` 指定单个账号 |
 | `POST /sync` | 将 `~/.codex/auth.json` 最新登录态回存至当前档案 |
 | `POST /daemon/check` | 立即执行一轮守护巡检（支持 `{"dry_run":true}`） |
 | `POST /profiles/save` / `/profiles/import` | 归档当前登录或导入完整 `auth.json` |
-| `POST /profiles/{name}/update` | 更新 `rename`、`note`、`priority`、`enabled` |
+| `POST /profiles/{name}/update` | 更新 `rename`、`note`、`priority`、`enabled`、`warmup_enabled`（布尔） |
 | `POST /profiles/{name}/refresh` | 轮换备用档案 OAuth 凭据（活跃档案需 `force: true`） |
 | `DELETE /profiles/{name}` | 删除归档档案（保留当前 `~/.codex/auth.json`） |
 | `POST /login/start`、`GET /login/status/{id}`、`POST /login/cancel/{id}` | 启动、轮询或取消隔离登录任务 |
@@ -187,6 +198,7 @@ codex_switcher/
 ├── __main__.py   # CLI 入口与 launchd-plist 生成
 ├── api.py        # 本机 HTTP 服务、鉴权与后台定时刷新线程
 ├── core.py       # Store 核心协调层（档案 CRUD、探测、切号、设置）
+├── warmup.py     # 东八区定时预热、额度判断和隔离执行
 ├── policy.py     # 纯策略逻辑（候选排序、耗尽判定、最早恢复计算）
 ├── quota.py      # 官方实时额度抓取与东八区时间格式化
 ├── oauth.py      # OAuth refresh_token 刷新（自动遵循系统/环境代理）

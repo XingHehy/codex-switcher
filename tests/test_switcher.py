@@ -483,6 +483,7 @@ def usage_payload(used_5h=20, used_7d=10, limit_reached=False, allowed=True,
 
 class TestLiveQuota(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("codex_switcher.warmup.claim", return_value=None))
         tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
         self.addCleanup(tmp.cleanup)
         self.tmp_path = Path(tmp.name)

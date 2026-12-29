@@ -23,6 +23,11 @@ def path(value):
     return Path(value).expanduser().absolute()
 
 
+def valid_name_or_error(value):
+    valid_name(value)
+    return value
+
+
 def parse(argv=None):
     parser = Parser(prog="codex-switcher", allow_abbrev=False)
     parser.add_argument("--home", type=path, default=os.getenv("CODEX_SWITCHER_HOME") or "~/.codex-switcher")
@@ -60,6 +65,9 @@ def parse(argv=None):
         subs.add_parser(cmd, parents=[policy])
     p = subs.add_parser("probe", parents=[policy])
     p.add_argument("name", nargs="?")
+    p = subs.add_parser("warmup", allow_abbrev=False)
+    p.add_argument("name", nargs="?", type=valid_name_or_error)
+    p.add_argument("--force", action="store_true")
     p = subs.add_parser("switch", parents=[policy])
     p.add_argument("name", nargs="?")
     p.add_argument("--auto", action="store_true")

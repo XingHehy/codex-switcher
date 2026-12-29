@@ -35,6 +35,13 @@
 </label>
 <small id="last"></small>
 </div>
+<div class="toolbar" id="warmupControls" hidden>
+<label class="switch-ctl"><input type="checkbox" id="warmupEnabled">定时预热</label>
+<input id="warmupTimes" aria-label="每日预热时间（东八区，逗号分隔）" placeholder="HH:MM，逗号分隔" autocomplete="off">
+<button id="saveWarmup">保存时间</button>
+<button id="runWarmup" title="对参与预热的启用账号发送极简请求，可能消耗少量额度">立即预热</button>
+<small id="nextWarmup"></small>
+</div>
 </section>
 <header><h2 id="count">账号列表</h2><div class="toolbar"><button id="reload">更新列表</button><button class="primary" id="add">＋ 新增账号</button></div></header>
 <div class="table-wrap">
@@ -43,7 +50,7 @@
 <tbody id="list"></tbody>
 </table>
 </div>
-<small class="profile-help">优先级数值越小越靠前。停用仅影响自动选号。额度直查自官方实时接口；「刷新额度」查最新余量，「刷新令牌」主动轮换备用号 OAuth 凭据。</small>
+<small class="profile-help">优先级数值越小越靠前。停用后不参与自动选号和预热。额度直查自官方实时接口；「刷新额度」查最新余量，「刷新令牌」主动轮换备用号 OAuth 凭据。</small>
 
 <section class="docs" aria-label="Agent 调用文档">
 <div class="docs-head">

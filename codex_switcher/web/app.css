@@ -90,3 +90,7 @@ footer{margin-top:18px}
 @media(max-width:720px){#overview{padding:18px;gap:14px}.quota-cell{min-width:290px}.docs{padding:14px 16px}}
 .subtitle{font-weight:400}
 .profile-help{margin-top:10px}
+
+#warmupTimes{width:26ch;max-width:100%;font-variant-numeric:tabular-nums}
+.warmup-choice{display:inline-flex;align-items:center;gap:5px;margin:4px 0 0;font-size:12px;cursor:pointer}
+.warmup-choice input{width:auto;margin:0;accent-color:#047a68}

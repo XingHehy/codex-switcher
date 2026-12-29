@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import warmup
 from .core import Store
 from .login import Jobs
 from .storage import Error, check
@@ -98,7 +99,8 @@ class Handler(BaseHTTPRequestHandler):
             "/profiles/import": ("import_profile", {"name", "auth"}),
             "/profiles/save": ("save", {"name"}),
             "/quota/refresh": ("probe", {"name"}),
-            "/settings": ("settings", {"auto_switch", "refresh_minutes"}),
+            "/settings": ("settings", {"auto_switch", "refresh_minutes", "warmup_enabled", "warmup_times"}),
+            "/warmup": ("warmup", {"name", "force"}),
             "/switch": ("switch", {"name", "auto", "allow_untracked", "force"}),
             "/sync": ("sync", set()),
             "/daemon/check": ("monitor", {"dry_run"}),
@@ -119,12 +121,12 @@ class Handler(BaseHTTPRequestHandler):
             if match[2] == "refresh":
                 command, fields = "refresh", {"force"}
             else:
-                command, fields = "edit", {"rename", "note", "priority", "enabled"}
+                command, fields = "edit", {"rename", "note", "priority", "enabled", "warmup_enabled"}
         else:
             check(self.path in routes, "未知接口")
             command, fields = routes[self.path]
         types = {"name": str, "rename": str, "note": str, "auth": dict, "priority": int,
-                 "refresh_minutes": int}
+                 "refresh_minutes": int, "warmup_times": list}
         check(args.keys() <= fields and all(type(v) is types.get(k, bool) for k, v in args.items()),
               "参数无效")
         if command == "import_profile":
@@ -133,7 +135,9 @@ class Handler(BaseHTTPRequestHandler):
             args["name"] = match[1]
         result = store.run(command, **args)
         if command == "settings":
-            self.server.wake_refresh()
+            if args.keys() & {"auto_switch", "refresh_minutes"}:
+                self.server.wake_refresh()
+            self.server.wake_warmup()
         return result
 
 
@@ -146,14 +150,34 @@ class Server(ThreadingHTTPServer):
         self.jobs = Jobs(config)
         self._stop_refresh = threading.Event()
         self._wake_refresh = threading.Event()
+        self._wake_warmup = threading.Event()
+        self._warmup_thread = None
         self._refresh_thread = None
         super().__init__(("127.0.0.1", config.port), Handler)
         if getattr(config, "usage_url", ""):
             self._refresh_thread = threading.Thread(target=self._refresh_loop, daemon=True)
             self._refresh_thread.start()
+            self._warmup_thread = threading.Thread(target=self._warmup_loop, daemon=True)
+            self._warmup_thread.start()
+
+    def _warmup_loop(self):
+        while not self._stop_refresh.is_set():
+            self._wake_warmup.clear()
+            if self._stop_refresh.is_set():
+                break
+            try:
+                slot = warmup.claim(self.config.home)
+                if slot:
+                    Store(self.config).run("warmup", slot=slot)
+            except Exception:
+                print("定时预热检查失败", file=sys.stderr)
+            self._wake_warmup.wait(15)
 
     def wake_refresh(self):
         self._wake_refresh.set()
+
+    def wake_warmup(self):
+        self._wake_warmup.set()
 
     def _current_interval(self):
         try:
@@ -184,6 +208,9 @@ class Server(ThreadingHTTPServer):
     def server_close(self):
         self._stop_refresh.set()
         self._wake_refresh.set()
+        self._wake_warmup.set()
+        if self._warmup_thread:
+            self._warmup_thread.join()
         super().server_close()
         self.jobs.close()
 

@@ -21,12 +21,12 @@ function when(t){
 function countdown(t){
   const d=toDate(t);
   if(!d)return "";
-  const diff=Math.floor((d.getTime()-Date.now())/1000);
-  if(diff<=0)return "已重置";
-  const days=Math.floor(diff/86400),h=Math.floor((diff%86400)/3600),m=Math.floor((diff%3600)/60);
-  if(days>0)return `${days}天${h}小时后`;
-  if(h>0)return `${h}小时${m}分后`;
-  return `${Math.max(1,m)}分钟后`;
+  const minutes=Math.ceil((d.getTime()-Date.now())/60000);
+  if(minutes<=0)return "已重置";
+  const days=Math.floor(minutes/1440),h=Math.floor(minutes/60)%24,m=minutes%60;
+  if(days>0)return days+"天"+(h?h+"小时":"")+"后";
+  if(h>0)return h+"小时"+(m?m+"分钟":"")+"后";
+  return minutes+"分钟后";
 }
 const reasons={inactive_key:"额度属于其他空间",quota_unavailable:"暂无有效额度",unknown_or_ambiguous_key:"额度未匹配档案",older_observation:"忽略旧额度",quota_available:"额度未触发切换",no_available_profile:"没有可用备用档案",min_interval:"尚在最小切换间隔内",all_exhausted:"所有已启用账号均已用完",all_exhausted_earliest_reset:"所有账号均已用完，已切至最快恢复账号"};
 let toastTimer=null;
@@ -115,6 +115,10 @@ function planLabel(p){
   const plan=p.plan_type||p.plan||"套餐未知";
   return p.plan&&p.plan!==plan?plan+" · "+p.plan:plan;
 }
+const warmupLabels={running:"进行中",success:"成功",failed:"失败",skipped:"跳过",
+  disabled:"已停用",window_active:"5h 已开启",quota_exhausted:"额度耗尽",
+  quota_unavailable:"额度未知",exec_failed:"调用失败",timeout:"超时"};
+let timesEdited=false;
 function row(p){
   const tr=document.createElement("tr");
   const tdAcc=document.createElement("td");
@@ -143,6 +147,20 @@ function row(p){
     const b=el("button",text,cls);b.disabled=disabled;b.onclick=fn;if(tip)b.title=tip;ops.append(b);return b;
   }
   const url="/profiles/"+p.name;
+  if(typeof p.warmup_enabled==="boolean"){
+    const label=el("label",null,"warmup-choice"),toggle=el("input");
+    toggle.type="checkbox";toggle.checked=p.warmup_enabled;
+    toggle.onchange=()=>{
+      toggle.checked=p.warmup_enabled;
+      act(url+"/update",{warmup_enabled:!p.warmup_enabled});
+    };
+    label.append(toggle,"参与预热");tdState.append(label);
+    if(p.last_warmup_at){
+      const reason=warmupLabels[p.last_warmup_reason];
+      tdAcc.append(el("small",`预热 ${when(p.last_warmup_at)} · ${warmupLabels[p.last_warmup_status]}`+(reason?" · "+reason:""),
+        p.last_warmup_status==="failed"?"danger":""));
+    }
+  }
   btn("切换",()=>{
     if(p.limit_reached||(p.cooldown&&p.cooldown.length)){
       if(!confirm("档案 "+p.name+" 当前无可用额度，确定要强制切换吗？"))return;
@@ -161,7 +179,7 @@ function row(p){
   return tr;
 }
 async function load(){
-  const [status,profiles]=await Promise.all([api("/status"),api("/profiles")]);
+  const status=await api("/status"),profiles=status.profiles??await api("/profiles");
   const p=status.active;
   $("active").textContent=p?.name||"未归档";
   const parts=p?[p.masked_email,planLabel(p),p.account_key].filter(Boolean):[];
@@ -169,6 +187,10 @@ async function load(){
   if(p?.quota_error)parts.push("探测失败："+p.quota_error);
   $("detail").textContent=p?parts.join(" · "):"可从当前登录新增档案";
   $("ovQuota").replaceChildren(quotaBlock(p,true));
+  $("warmupControls").hidden=!Array.isArray(status.warmup_times);
+  $("warmupEnabled").checked=!!status.warmup_enabled;
+  if(!timesEdited)$("warmupTimes").value=status.warmup_times?.join(", ")||"";
+  $("nextWarmup").textContent="东八区 · "+(status.next_warmup_at?"下次 "+status.next_warmup_at.slice(5,16).replace("T"," "):"暂无计划");
   const autoOn=!!status.auto_switch;
   $("autoSwitchToggle").checked=autoOn;
   $("autoSwitchText").textContent=autoOn?"开":"关";
@@ -196,8 +218,14 @@ async function act(path,data,method,pendingText="正在处理…"){
   try{
     if(path)message(pendingText,"info",true);
     const result=path?await api(path,data,method):null;
+    if(data?.warmup_times)timesEdited=false;
     $("dialog").close();
     const profiles=await load();
+    if(path==="/warmup"){
+      const count=s=>result.filter(r=>r.status===s).length;
+      message(result.length?`预热成功 ${count("success")} · 跳过 ${count("skipped")} · 失败 ${count("failed")}`:"暂无参与预热的账号",count("failed")?"bad":"ok");
+      return profiles;
+    }
     const doneText=result?.message||reasons[result?.reason]||(result?.action==="switch"?"已切换至 "+result.active:path==="/quota/refresh"?(data?.name?"已刷新 "+data.name+" 实时额度":"已刷新全部实时额度"):path?.endsWith("/refresh")?"已刷新 OAuth 令牌":path?"操作完成":"");
     if(doneText)message(doneText,"ok");
     return profiles;
@@ -299,6 +327,17 @@ $("autoSwitchToggle").onchange=e=>{
   const next=e.target.checked;
   act("/settings",{auto_switch:next},"POST",next?"正在开启后台自动切号…":"正在关闭后台自动切号…");
 };
+$("warmupEnabled").onchange=e=>{
+  const next=e.target.checked;
+  e.target.checked=!next;
+  act("/settings",{warmup_enabled:next});
+};
+$("warmupTimes").oninput=()=>{timesEdited=true};
+$("saveWarmup").onclick=()=>{
+  const raw=$("warmupTimes").value.trim();
+  act("/settings",{warmup_times:raw?raw.split(/[,，]/).map(t=>t.trim()):[]});
+};
+$("runWarmup").onclick=()=>act("/warmup",{},"POST","正在检查额度并预热…");
 $("refreshInterval").onchange=e=>{
   const mins=Number(e.target.value);
   act("/settings",{refresh_minutes:mins},"POST",mins===0?"正在关闭后台定时刷新…":`正在设置每 ${mins} 分钟刷新…`);
