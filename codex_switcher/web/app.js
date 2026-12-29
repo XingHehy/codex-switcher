@@ -98,7 +98,7 @@ function quotaBlock(p,dark=false){
       const pct=Number(win.remaining_pct.toFixed(1))+"%";
       const cd=countdown(win.resets_at);
       line.append(el("span",pct,"q-pct"),
-        el("span","，重置 "+when(win.resets_at)+(cd?" ("+cd+")":""),"q-reset"));
+        el("span","· 重置 "+when(win.resets_at)+(cd?" ("+cd+")":""),"q-reset"));
     }else if(unlimited){
       line.append(el("span","无限制","q-pct"));
     }else{
@@ -118,7 +118,53 @@ function planLabel(p){
 const warmupLabels={running:"进行中",success:"成功",failed:"失败",skipped:"跳过",
   disabled:"已停用",window_active:"5h 已开启",quota_exhausted:"额度耗尽",
   quota_unavailable:"额度未知",exec_failed:"调用失败",timeout:"超时"};
-let timesEdited=false;
+let currentWarmupTimes=[];
+function renderWarmupChips(times){
+  currentWarmupTimes=Array.isArray(times)?[...times]:[];
+  const box=$("warmupChips");
+  if(!currentWarmupTimes.length){
+    box.replaceChildren(el("span","暂无时间点","warmup-empty"));
+    return;
+  }
+  box.replaceChildren(...currentWarmupTimes.map(t=>{
+    const chip=el("span",null,"warmup-chip");
+    const rm=el("button","×");
+    rm.type="button";
+    rm.title="移除 "+t;
+    rm.setAttribute("aria-label","移除 "+t);
+    rm.onclick=()=>act("/settings",{warmup_times:currentWarmupTimes.filter(x=>x!==t)},"POST","正在移除 "+t+"…");
+    chip.append(el("span",t),rm);
+    return chip;
+  }));
+}
+let activeOpsMenu=null;
+function closeOpsMenu(){
+  if(activeOpsMenu){activeOpsMenu.remove();activeOpsMenu=null}
+}
+document.addEventListener("click",e=>{
+  if(activeOpsMenu&&!activeOpsMenu.contains(e.target)&&!e.target.closest(".ops-more-btn"))closeOpsMenu();
+});
+window.addEventListener("scroll",closeOpsMenu,true);
+window.addEventListener("resize",closeOpsMenu);
+function openOpsMenu(anchor,items){
+  const same=activeOpsMenu&&activeOpsMenu._anchor===anchor;
+  closeOpsMenu();
+  if(same)return;
+  const menu=el("div",null,"ops-menu");
+  menu._anchor=anchor;
+  items.forEach(({text,fn,disabled,cls,tip})=>{
+    const b=el("button",text,cls);
+    b.type="button";b.disabled=!!disabled;if(tip)b.title=tip;
+    b.onclick=()=>{closeOpsMenu();fn()};
+    menu.append(b);
+  });
+  document.body.append(menu);
+  const r=anchor.getBoundingClientRect(),mr=menu.getBoundingClientRect();
+  const top=(r.bottom+6+mr.height>window.innerHeight&&r.top-6-mr.height>8)?r.top-mr.height-6:r.bottom+6;
+  const left=Math.max(8,Math.min(window.innerWidth-mr.width-8,r.right-mr.width));
+  menu.style.top=top+"px";menu.style.left=left+"px";
+  activeOpsMenu=menu;
+}
 function row(p){
   const tr=document.createElement("tr");
   const tdAcc=document.createElement("td");
@@ -128,25 +174,19 @@ function row(p){
   if(p.limit_reached||(p.cooldown&&p.cooldown.length))nameLine.append(el("em","已用完 / 冷却中","warn"));
   tdAcc.append(nameLine);
   const meta=el("div",null,"acc-meta");
-  meta.append(el("code",p.account_key),el("small",p.masked_email||"邮箱未知"),el("small",planLabel(p)));
+  meta.append(el("small",p.masked_email||"邮箱未知"),el("small","·"),el("code",p.account_key));
   tdAcc.append(meta);
   if(p.note)tdAcc.append(el("div",p.note,"acc-note"));
   if(p.quota_error)tdAcc.append(el("small","探测失败："+p.quota_error,"danger"));
 
+  const tdPlan=document.createElement("td");
+  tdPlan.append(el("span",planLabel(p),"plan-badge"));
+
   const tdQuota=document.createElement("td");
   tdQuota.append(quotaBlock(p,false));
 
-  const tdState=document.createElement("td");
-  tdState.append(el("em",p.enabled?"已启用":"已停用",p.enabled?"":"off"));
-  tdState.append(el("small","优先级 "+p.priority));
-  if(p.fetched_at)tdState.append(el("small","更新 "+when(p.fetched_at)));
-
-  const tdOps=document.createElement("td");
-  const ops=el("div",null,"ops");
-  function btn(text,fn,disabled=false,cls="",tip=""){
-    const b=el("button",text,cls);b.disabled=disabled;b.onclick=fn;if(tip)b.title=tip;ops.append(b);return b;
-  }
   const url="/profiles/"+p.name;
+  const tdWarmup=document.createElement("td");
   if(typeof p.warmup_enabled==="boolean"){
     const label=el("label",null,"warmup-choice"),toggle=el("input");
     toggle.type="checkbox";toggle.checked=p.warmup_enabled;
@@ -154,12 +194,29 @@ function row(p){
       toggle.checked=p.warmup_enabled;
       act(url+"/update",{warmup_enabled:!p.warmup_enabled});
     };
-    label.append(toggle,"参与预热");tdState.append(label);
+    label.append(toggle,"参与预热");
+    tdWarmup.append(label);
     if(p.last_warmup_at){
       const reason=warmupLabels[p.last_warmup_reason];
-      tdAcc.append(el("small",`预热 ${when(p.last_warmup_at)} · ${warmupLabels[p.last_warmup_status]}`+(reason?" · "+reason:""),
-        p.last_warmup_status==="failed"?"danger":""));
+      tdWarmup.append(el("small",`${when(p.last_warmup_at)} · ${warmupLabels[p.last_warmup_status]}`+(reason?" · "+reason:""),
+        "warmup-meta"+(p.last_warmup_status==="failed"?" danger":"")));
+    }else{
+      tdWarmup.append(el("small","尚未预热","warmup-meta"));
     }
+  }else{
+    tdWarmup.append(el("small","—"));
+  }
+
+  const tdState=document.createElement("td");
+  const stateTop=el("div",null,"state-top");
+  stateTop.append(el("em",p.enabled?"已启用":"已停用",p.enabled?"":"off"),el("small","优先级 "+p.priority));
+  tdState.append(stateTop);
+  if(p.fetched_at)tdState.append(el("small","更新 "+when(p.fetched_at),"state-meta"));
+
+  const tdOps=document.createElement("td");
+  const ops=el("div",null,"ops");
+  function btn(text,fn,disabled=false,cls="",tip=""){
+    const b=el("button",text,cls);b.type="button";b.disabled=disabled;b.onclick=fn;if(tip)b.title=tip;ops.append(b);return b;
   }
   btn("切换",()=>{
     if(p.limit_reached||(p.cooldown&&p.cooldown.length)){
@@ -168,14 +225,19 @@ function row(p){
     }
     return act("/switch",{name:p.name});
   },p.active);
-  btn("刷新额度",()=>act("/quota/refresh",{name:p.name},"POST","正在刷新 "+p.name+" 实时额度…"),false,"","直查该账号最新 5h/7d 余量");
-  btn("刷新令牌",()=>act(url+"/refresh",{force:false},"POST","正在刷新 "+p.name+" OAuth 令牌…"),p.active,"",p.active?"活跃账号由 Codex 自动刷新令牌":"主动轮换该备用账号的 OAuth refresh_token");
-  btn(p.enabled?"停用":"启用",()=>act(url+"/update",{enabled:!p.enabled}));
-  btn("编辑",()=>edit(p));
-  btn("删除",()=>{if(confirm("删除档案 "+p.name+"？此操作不可恢复，当前登录文件保留。"))act(url,undefined,"DELETE")},false,"danger");
+  btn("刷新",()=>act("/quota/refresh",{name:p.name},"POST","正在刷新 "+p.name+" 实时额度…"),false,"","直查该账号最新 5h/7d 余量");
+  const more=el("button","···","ops-more-btn");
+  more.type="button";more.title="更多操作";more.setAttribute("aria-label","更多操作");
+  more.onclick=()=>openOpsMenu(more,[
+    {text:"刷新令牌",fn:()=>act(url+"/refresh",{force:false},"POST","正在刷新 "+p.name+" OAuth 令牌…"),disabled:p.active,tip:p.active?"活跃账号由 Codex 自动刷新令牌":"主动轮换该备用账号的 OAuth refresh_token"},
+    {text:p.enabled?"停用":"启用",fn:()=>act(url+"/update",{enabled:!p.enabled})},
+    {text:"编辑",fn:()=>edit(p)},
+    {text:"删除",fn:()=>{if(confirm("删除档案 "+p.name+"？此操作不可恢复，当前登录文件保留。"))act(url,undefined,"DELETE")},cls:"danger"},
+  ]);
+  ops.append(more);
   tdOps.append(ops);
 
-  tr.append(tdAcc,tdQuota,tdState,tdOps);
+  tr.append(tdAcc,tdPlan,tdQuota,tdWarmup,tdState,tdOps);
   return tr;
 }
 async function load(){
@@ -189,7 +251,7 @@ async function load(){
   $("ovQuota").replaceChildren(quotaBlock(p,true));
   $("warmupControls").hidden=!Array.isArray(status.warmup_times);
   $("warmupEnabled").checked=!!status.warmup_enabled;
-  if(!timesEdited)$("warmupTimes").value=status.warmup_times?.join(", ")||"";
+  renderWarmupChips(status.warmup_times);
   $("nextWarmup").textContent="东八区 · "+(status.next_warmup_at?"下次 "+status.next_warmup_at.slice(5,16).replace("T"," "):"暂无计划");
   const autoOn=!!status.auto_switch;
   $("autoSwitchToggle").checked=autoOn;
@@ -207,7 +269,7 @@ async function load(){
     $("list").replaceChildren(...profiles.map(row));
   }else{
     const tr=document.createElement("tr"),td=el("td","暂无已归档账号，请点击右上角「＋ 新增账号」","empty");
-    td.colSpan=4;tr.append(td);$("list").replaceChildren(tr);
+    td.colSpan=6;tr.append(td);$("list").replaceChildren(tr);
   }
   return profiles;
 }
@@ -218,7 +280,6 @@ async function act(path,data,method,pendingText="正在处理…"){
   try{
     if(path)message(pendingText,"info",true);
     const result=path?await api(path,data,method):null;
-    if(data?.warmup_times)timesEdited=false;
     $("dialog").close();
     const profiles=await load();
     if(path==="/warmup"){
@@ -332,11 +393,14 @@ $("warmupEnabled").onchange=e=>{
   e.target.checked=!next;
   act("/settings",{warmup_enabled:next});
 };
-$("warmupTimes").oninput=()=>{timesEdited=true};
-$("saveWarmup").onclick=()=>{
-  const raw=$("warmupTimes").value.trim();
-  act("/settings",{warmup_times:raw?raw.split(/[,，]/).map(t=>t.trim()):[]});
-};
+function addPickedWarmupTime(){
+  const raw=($("warmupTimePick").value||"").trim().slice(0,5);
+  if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw))return message("请先选择有效时间","bad");
+  if(currentWarmupTimes.includes(raw))return message("时间点 "+raw+" 已存在","info");
+  act("/settings",{warmup_times:[...currentWarmupTimes,raw]},"POST","正在添加 "+raw+"…");
+}
+$("addWarmupTime").onclick=addPickedWarmupTime;
+$("warmupTimePick").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addPickedWarmupTime()}};
 $("runWarmup").onclick=()=>act("/warmup",{},"POST","正在检查额度并预热…");
 $("refreshInterval").onchange=e=>{
   const mins=Number(e.target.value);

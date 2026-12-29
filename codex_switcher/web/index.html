@@ -37,16 +37,19 @@
 </div>
 <div class="toolbar" id="warmupControls" hidden>
 <label class="switch-ctl"><input type="checkbox" id="warmupEnabled">定时预热</label>
-<input id="warmupTimes" aria-label="每日预热时间（东八区，逗号分隔）" placeholder="HH:MM，逗号分隔" autocomplete="off">
-<button id="saveWarmup">保存时间</button>
-<button id="runWarmup" title="对参与预热的启用账号发送极简请求，可能消耗少量额度">立即预热</button>
+<div class="warmup-chips" id="warmupChips" aria-label="每日预热时间点"></div>
+<div class="warmup-picker">
+<input type="time" id="warmupTimePick" aria-label="选择预热时间（东八区）" value="09:00">
+<button type="button" id="addWarmupTime">＋ 添加</button>
+</div>
+<button type="button" id="runWarmup" title="对参与预热的启用账号发送极简请求，可能消耗少量额度">立即预热</button>
 <small id="nextWarmup"></small>
 </div>
 </section>
 <header><h2 id="count">账号列表</h2><div class="toolbar"><button id="reload">更新列表</button><button class="primary" id="add">＋ 新增账号</button></div></header>
 <div class="table-wrap">
 <table>
-<thead><tr><th>账号</th><th>实时额度（外环 5h · 内环 7d）</th><th>状态</th><th>操作</th></tr></thead>
+<thead><tr><th>账号</th><th>订阅</th><th>实时额度（外环 5h · 内环 7d）</th><th>预热</th><th>状态</th><th>操作</th></tr></thead>
 <tbody id="list"></tbody>
 </table>
 </div>
