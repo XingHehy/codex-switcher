@@ -45,11 +45,39 @@
 <button type="button" id="runWarmup" title="对参与预热的启用账号发送极简请求，可能消耗少量额度">立即预热</button>
 <small id="nextWarmup"></small>
 </div>
+<div class="toolbar" id="fingerprintControls" hidden>
+<label class="switch-ctl"><input type="checkbox" id="fingerprint_enabled">自动测降智</label>
+<label class="interval-ctl">间隔
+<select id="fingerprint_interval_minutes">
+<option value="0">关闭</option><option value="30">30m</option><option value="60">1h</option>
+<option value="120">2h</option><option value="240">4h</option><option value="360">6h</option><option value="720">12h</option>
+</select></label>
+<label class="interval-ctl">模型
+<select id="fingerprint_model">
+<option value="gpt-6.3-astra">gpt-6.3-astra</option>
+<option value="gpt-6.2-astra">gpt-6.2-astra</option>
+<option value="gpt-6.2-sol">gpt-6.2-sol</option>
+<option value="gpt-6.1-terra">gpt-6.1-terra</option>
+<option value="gpt-6.1-sol">gpt-6.1-sol</option>
+<option value="gpt-6-astra">gpt-6-astra</option>
+<option value="gpt-6-sol">gpt-6-sol</option>
+<option value="gpt-6-luna">gpt-6-luna</option>
+<option value="gpt-5.6-luna">gpt-5.6-luna</option>
+</select>
+</label>
+<label class="interval-ctl">档位
+<select id="fingerprint_effort">
+<option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option>
+</select></label>
+<label class="switch-ctl" title="手动和自动检测均生效，确认降智后停用，活跃账号将尝试切至备用号"><input type="checkbox" id="fingerprint_auto_disable">降智自动停用</label>
+<button type="button" id="runFingerprint" title="检测勾选的启用账号，每号消耗 3 次请求，疑似异常再测 3 次">立即测降智</button>
+<small id="nextFingerprint"></small>
+</div>
 </section>
 <header><h2 id="count">账号列表</h2><div class="toolbar"><button id="reload">更新列表</button><button class="primary" id="add">＋ 新增账号</button></div></header>
 <div class="table-wrap">
 <table>
-<thead><tr><th>账号</th><th>订阅</th><th>实时额度（外环 5h · 内环 7d）</th><th>预热</th><th>状态</th><th>操作</th></tr></thead>
+<thead><tr><th>账号</th><th>订阅</th><th>实时额度（外环 5h · 内环 7d）</th><th>预热</th><th>降智检测</th><th>状态</th><th>操作</th></tr></thead>
 <tbody id="list"></tbody>
 </table>
 </div>

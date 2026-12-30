@@ -1,7 +1,11 @@
 import copy
+import fcntl
+import os
+import sys
+import threading
 import time
 
-from . import claims, oauth, quota, warmup
+from . import claims, fingerprint, oauth, quota, warmup
 from .policy import Policy
 from .storage import Error, atomic, check, identity, key, locked, read, valid_name, validate_import
 
@@ -19,8 +23,8 @@ class Store:
         self.live_enabled = bool(self.usage_url)
 
     def run(self, command, **params):
-        if command == "warmup":
-            return self.warmup(**params)
+        if command in ("warmup", "fingerprint"):
+            return self._tasks(command, **params)
         with locked(self.c.home):
             self.now = time.time()
             self.state = read(self.state_path) or {}
@@ -42,7 +46,7 @@ class Store:
                 old = previous.get(name, {})
                 self.describe(name, doc, old if old.get("account_id") == identity(doc) else {})
             result = getattr(self, command)(**params)
-            if command not in ("status", "list") and not params.get("dry_run"):
+            if command not in ("status", "list", "_reserve") and not params.get("dry_run"):
                 atomic(self.state_path, self.state)
             return result
 
@@ -57,7 +61,12 @@ class Store:
         meta.update(account_id=aid, account_key=key(aid),
                     last_refresh=refreshed if quota.timestamp(refreshed) is not None else None)
         meta.setdefault("enabled", True)
+        # Earlier releases persisted an intermediate result even on abrupt exit.
+        if meta.get("last_warmup_status") == "running":
+            meta.update(last_warmup_status=None, last_warmup_at=None, last_warmup_reason=None)
         meta.setdefault("warmup_enabled", True)
+        meta.setdefault("fingerprint_enabled", False)
+        meta.setdefault("fingerprint_history", [])
         meta.setdefault("note", "")
         meta.setdefault("priority", 100)
         meta.setdefault("windows", {})
@@ -79,7 +88,12 @@ class Store:
             k: dict(remaining_pct=w["remaining_pct"], resets_at=quota.iso_time(w.get("resets_at")))
             for k, w in meta["windows"].items()
         }
-        return dict(name=name, active=name == self.active, cooldown=cooldown, windows=windows,
+        return dict(warmup_running=self._running("warmup", meta),
+                    fingerprint_running=self._running("fingerprint", meta),
+                    name=name, active=name == self.active, cooldown=cooldown, windows=windows,
+                    fingerprint_enabled=meta["fingerprint_enabled"],
+                    fingerprint_history=meta["fingerprint_history"],
+                    **{"last_fingerprint_" + k: meta.get("last_fingerprint_" + k) for k in fingerprint.FIELDS},
                     **{k: meta.get(k) for k in ("account_key", "plan", "plan_type", "masked_email",
                                                 "enabled", "note", "priority", "warmup_enabled",
                                                 "last_warmup_at", "last_warmup_status",
@@ -131,12 +145,18 @@ class Store:
 
     def _settings(self):
         default_mins = int(round(getattr(self.c, "refresh_interval", 1800) / 60))
-        return dict(warmup_enabled=self.state.get("warmup_enabled", True),
+        return dict(**{k: self.state.get(k, v) for k, v in fingerprint.DEFAULTS.items()},
+                    next_fingerprint_at=quota.iso_time(self.state.get("next_fingerprint_at")),
+                    warmup_enabled=self.state.get("warmup_enabled", True),
                     warmup_times=self.state.get("warmup_times", list(warmup.DEFAULT_TIMES)),
                     auto_switch=bool(self.state.get("auto_switch", False)),
                     refresh_minutes=self.state.get("refresh_minutes", default_mins))
 
-    def settings(self, auto_switch=None, refresh_minutes=None, warmup_enabled=None, warmup_times=None):
+    def settings(self, auto_switch=None, refresh_minutes=None, warmup_enabled=None, warmup_times=None,
+                 **changes):
+        check(changes.keys() <= fingerprint.DEFAULTS.keys(), "设置无效")
+        if changes:
+            fingerprint.configure(self.state, changes, self.now)
         parts = []
         if warmup_enabled is not None:
             check(type(warmup_enabled) is bool, "定时预热开关须为布尔值")
@@ -201,9 +221,13 @@ class Store:
             result = self.edit(result["name"], note=note, priority=priority)
         return result
 
-    def edit(self, name, rename=None, note=None, priority=None, enabled=None, warmup_enabled=None):
+    def edit(self, name, rename=None, note=None, priority=None, enabled=None, warmup_enabled=None,
+             fingerprint_enabled=None):
         check(name in self.meta, "档案不存在")
         changes = {}
+        if fingerprint_enabled is not None:
+            check(type(fingerprint_enabled) is bool, "账号测降智开关须为布尔值")
+            changes["fingerprint_enabled"] = fingerprint_enabled
         if warmup_enabled is not None:
             check(type(warmup_enabled) is bool, "账号预热开关须为布尔值")
             changes["warmup_enabled"] = warmup_enabled
@@ -300,25 +324,162 @@ class Store:
                 self._probe_one(n)
         return [self.summary(n) for n in sorted(self.meta)]
 
-    def warmup(self, name=None, force=False, slot=None, executor=None):
-        check(self.live_enabled, "未配置实时额度接口地址")
-        check(type(force) is bool, "强制预热须为布尔值")
-        profiles = self.run("list")
-        check(name is None or any(p["name"] == name for p in profiles), "档案不存在")
+    def _task_lock(self, command, profile, create):
+        # The kernel releases the reservation on exit, including after a crash.
+        # Never unlink lock files: another process could still hold the old inode.
+        path = self.c.home / f"{command}-{profile['account_key']}.lock"
+        flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+        lock = os.fdopen(os.open(path, flags, 0o600), "r+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            return None
+        return lock
+
+    def _running(self, command, meta):
+        try:
+            lock = self._task_lock(command, meta, False)
+        except FileNotFoundError:
+            return False
+        if lock is None:
+            return True
+        lock.close()
+        return False
+
+    def _reserve(self, task, name, force, options, pending):
+        # Serialize admission with status probes under the existing store lock.
+        check(type(force) is bool, "强制参数须为布尔值")
+        if task == "warmup":
+            check(self.live_enabled, "未配置实时额度接口地址")
+        else:
+            settings = self._settings()
+            for field in ("model", "effort"):
+                if options.get(field) is None:
+                    options[field] = settings["fingerprint_" + field]
+            fingerprint.validate(options["model"], options["effort"])
+            options["batch"] = name is None
+        if name is not None:
+            valid_name(name)
+            check(name in self.meta, "档案不存在")
+        duplicates = []
+        for alias in ([name] if name is not None else sorted(self.meta)):
+            meta = self.meta[alias]
+            if name is None and (not meta[task + "_enabled"] or
+                                 not (meta["enabled"] or task == "fingerprint" and force)):
+                continue
+            lock = self._task_lock(task, meta, True)
+            if lock is None:
+                duplicates.append(alias)
+            else:
+                pending[alias] = (dict(name=alias, account_key=meta["account_key"]), lock)
+        return duplicates
+
+    def _tasks(self, command, name=None, force=False, background=False, stop=None, **options):
+        pending = {}
+        try:
+            duplicates = self.run("_reserve", task=command, name=name, force=force,
+                                  options=options, pending=pending)
+            if not background:
+                fields = (dict(slot=options.get("slot")) if command == "warmup" else
+                          dict(target_model=options["model"], candidates=[]))
+                results = [dict(name=n, at=self.now, status="skipped", reason="in_progress", **fields)
+                           for n in duplicates]
+                results.extend(self._execute_tasks(command, pending, stop, force, options))
+                return sorted(results, key=lambda r: r["name"])
+            targets = list(pending)
+            if targets:
+                threading.Thread(target=Store(self.c)._background_tasks, daemon=True,
+                                 args=(command, pending, stop, force, options)).start()
+                pending = {}  # Worker owns the reservations now.
+            return {"started": bool(targets), "async": True, "targets": targets, "already_running": duplicates}
+        finally:
+            for _, lock in pending.values():
+                lock.close()
+
+    def _background_tasks(self, command, pending, stop, force, options):
+        try:
+            self._execute_tasks(command, pending, stop, force, options)
+        except Exception:
+            print("后台任务执行失败", file=sys.stderr)
+        finally:
+            for _, lock in pending.values():
+                lock.close()
+
+    def _execute_tasks(self, command, pending, stop, force, options):
         results = []
-        for p in profiles:
-            if name is not None and name != p["name"]:
-                continue
-            if name is None and not (p["enabled"] and p["warmup_enabled"]):
-                continue
-            # Recheck identity and eligibility under lock, then release it during exec.
-            result, doc = self.run("_prepare_warmup", profile=p, force=force, slot=slot)
-            if doc:
-                status, reason = warmup.invoke(executor or warmup.execute, doc)
-                result.update(status=status, reason=reason)
-                self.run("_finish_warmup", aid=identity(doc), result=result)
-            results.append(result)
+        for name in list(pending):
+            if stop and stop.is_set():
+                break
+            profile, lock = pending.pop(name)
+            with lock:
+                results.append(getattr(self, command)(profile, force, **options))
         return results
+
+    def fingerprint(self, profile, force, batch, model, effort, scheduled=False, executor=None):
+        result, doc = self.run("_prepare_fingerprint", profile=profile, batch=batch, model=model,
+                               force=force, scheduled=scheduled)
+        if doc:
+            result.update(fingerprint.detect(doc, model, effort, executor))
+            self.run("_finish_fingerprint", aid=identity(doc), result=result, scheduled=scheduled)
+        return result
+
+    def _prepare_fingerprint(self, profile, batch, model, force, scheduled):
+        name = profile["name"]
+        meta = self.meta.get(name)
+        result = dict(name=name, at=self.now, status="skipped", reason="disabled",
+                      target_model=model, candidates=[])
+        if not meta or meta["account_key"] != profile["account_key"]:
+            return result, None
+        if ((batch and not meta["fingerprint_enabled"])
+                or (scheduled and not self.state.get("next_fingerprint_at"))):
+            return result, None
+        if meta["enabled"] or force:
+            self.observe_quota()
+            if not force and self.live_enabled and not self._is_fresh(name) and not self._probe_one(name):
+                result.update(status="failed", reason="quota_unavailable")
+            elif not force and quota.blocked(meta["windows"], {"5h": 0, "7d": 0}, self.now, meta["limit_reached"]):
+                result.update(reason="quota_exhausted")
+            else:
+                meta["fingerprint_started"] = self.now
+                return result, self.auth if name == self.active else self.profiles[name]
+        self._record_fingerprint(meta, result)
+        return result, None
+
+    def _record_fingerprint(self, meta, result):
+        record = {k: result[k] for k in ("at", "status", "target_model", "reason", "candidates")}
+        history = [record, *meta["fingerprint_history"]]
+        meta["fingerprint_history"] = sorted(history, key=lambda r: r["at"], reverse=True)[:3]
+        meta.update({"last_fingerprint_" + k: result.get(k) for k in fingerprint.FIELDS})
+
+    def _finish_fingerprint(self, aid, result, scheduled):
+        name = self.lookup(aid)
+        if not name or self.meta[name].get("fingerprint_started") != result["at"]:
+            return
+        meta = self.meta[name]
+        del meta["fingerprint_started"]
+        result.update(name=name, at=self.now)
+        if (result["status"] == "degraded" and self.state.get("fingerprint_auto_disable", True)
+                and (not scheduled or meta["fingerprint_enabled"] and self.state.get("next_fingerprint_at"))):
+            meta["enabled"] = False
+            result["disabled"] = True
+            if name == self.active:
+                try:
+                    # Bypass the active quota guard, never select an exhausted fallback.
+                    result["switch"] = self.switch(auto=True, force=True, available_only=True)
+                    if result["switch"]["action"] == "stay":
+                        result["reason"] += ":no_available_profile"
+                except (Error, OSError):
+                    result["reason"] += ":switch_failed"
+        self._record_fingerprint(meta, result)
+
+    def warmup(self, profile, force, slot=None, executor=None):
+        result, doc = self.run("_prepare_warmup", profile=profile, force=force, slot=slot)
+        if doc:
+            status, reason = warmup.invoke(executor or warmup.execute, doc)
+            result.update(status=status, reason=reason)
+            self.run("_finish_warmup", aid=identity(doc), result=result)
+        return result
 
     def _prepare_warmup(self, profile, force, slot):
         name = profile["name"]
@@ -326,9 +487,6 @@ class Store:
         result = dict(name=name, slot=slot, at=self.now, status="skipped", reason="disabled")
         if not meta or meta["account_key"] != profile["account_key"]:
             return result, None
-        if (meta.get("last_warmup_status") == "running"
-                and self.now - meta["last_warmup_at"] < 90):
-            return dict(result, reason="in_progress"), None
         doc = None
         if meta["enabled"] and meta["warmup_enabled"] and (not slot or self.state.get("warmup_enabled", True)):
             if not self._probe_one(name):
@@ -336,9 +494,10 @@ class Store:
             else:
                 result["reason"] = warmup.skip_reason(meta, time.time(), force)
                 if not result["reason"]:
-                    result.update(status="running", at=time.time())
+                    result.update(at=time.time())
                     doc = self.auth if name == self.active else self.profiles[name]
-        self._finish_warmup(meta["account_id"], result)
+        if not doc:
+            self._finish_warmup(meta["account_id"], result)
         return result, doc
 
     def _finish_warmup(self, aid, result):
@@ -379,9 +538,15 @@ class Store:
         self.active = name
         return dict(action="switch", **event)
 
-    def switch(self, name=None, auto=False, allow_untracked=False, force=False):
+    def switch(self, name=None, auto=False, allow_untracked=False, force=False, available_only=False):
         check((name is None) == auto, "请指定档案名或 auto")
         if auto:
+            if available_only:
+                self._ensure_candidates_fresh()
+                target = self.candidate()
+                if not target:
+                    return dict(action="stay", active=self.active, reason="no_available_profile")
+                return self._apply(self._policy.select_available(target, False), allow_untracked)
             if self.live_enabled and self.active and not self._is_fresh(self.active):
                 self._probe_one(self.active)
             policy = self._policy

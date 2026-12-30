@@ -60,6 +60,11 @@ tbody tr:hover{background:#fafcfd}
 .ops-menu button:hover:not(:disabled){background:#f2f6f8}
 .ops-menu button.danger:hover:not(:disabled){background:#fdf0f0}
 .plan-badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#eef3f7;color:#334655;font-size:12px;font-weight:600;white-space:nowrap}
+.plan-badge.plan-free{background:#f1f3f5;color:#637582}
+.plan-badge.plan-plus{background:#e7f3ff;color:#1d5fa7}
+.plan-badge.plan-team{background:#e4f7f2;color:#056d5f}
+.plan-badge.plan-5x{background:#fff1dc;color:#b45309}
+.plan-badge.plan-pro{background:#f1e8ff;color:#6d28d9}
 .warmup-meta{margin-top:3px;white-space:nowrap}
 em{display:inline-block;color:#00705d;background:#e0f7f0;font:11.5px/1.4 system-ui;font-style:normal;font-weight:600;padding:2px 7px;border-radius:6px}
 em.warn{color:#b53535;background:#fdeaea}
@@ -113,3 +118,23 @@ footer{margin-top:18px}
 .state-meta{margin-top:4px;white-space:nowrap}
 .warmup-choice{display:inline-flex;align-items:center;gap:4px;margin:0;font-size:12px;color:#4a5e6d;cursor:pointer;white-space:nowrap}
 .warmup-choice input{width:auto;margin:0;accent-color:#047a68}
+#fingerprint_model{width:136px;padding:2px 6px;background:#172d3b;color:white;border:1px solid #ffffff30;font-size:12.5px;margin:0}
+.fp-result{display:flex;align-items:center;gap:5px;white-space:nowrap;margin-top:3px;font-size:12px;color:#637582;cursor:help;font-variant-numeric:tabular-nums}
+.fp-result em{padding:1px 5px}
+.fp-card{position:fixed;z-index:510;width:min(308px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:2px 15px;background:white;border:1px solid #dce4e9;border-radius:12px;box-shadow:0 10px 28px #10233129;font-size:12px;font-variant-numeric:tabular-nums}
+.fp-record{padding:10px 0}
+.fp-record+.fp-record{border-top:1px solid #edf0f2}
+.fp-record-head,.fp-candidate{display:flex;align-items:center;gap:8px}
+.fp-record-head{justify-content:space-between;font-weight:600}
+.fp-record small{overflow-wrap:anywhere}
+.fp-candidate{margin-top:5px}
+.fp-candidate span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.fp-rank{flex:none;text-align:center;width:18px;line-height:18px;border-radius:50%;font-size:11px;color:#516575;background:#eef2f5}
+.fp-rank.first{color:white;background:#047a68}
+.table-wrap>table :is(th,td){padding-inline:8px}
+.table-wrap>table .quota-cell{min-width:270px}
+.task-running{display:flex;align-items:center;gap:5px;margin-top:3px;color:#047a68;font-size:12px;font-weight:600;white-space:nowrap}
+.task-running[tabindex]{cursor:help}
+.task-running::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+@media(prefers-reduced-motion:no-preference){.task-running::before{animation:task-pulse 1s ease-in-out infinite alternate}}
+@keyframes task-pulse{to{opacity:.3}}

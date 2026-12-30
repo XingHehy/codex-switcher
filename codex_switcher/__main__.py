@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import oauth, quota
+from . import fingerprint, oauth, quota
 from .api import Server
 from .core import Store
 from .login import Job
@@ -68,6 +68,11 @@ def parse(argv=None):
     p = subs.add_parser("warmup", allow_abbrev=False)
     p.add_argument("name", nargs="?", type=valid_name_or_error)
     p.add_argument("--force", action="store_true")
+    p = subs.add_parser("fingerprint", allow_abbrev=False)
+    p.add_argument("name", nargs="?", type=valid_name_or_error)
+    p.add_argument("--model")
+    p.add_argument("--effort")
+    p.add_argument("--force", action="store_true")
     p = subs.add_parser("switch", parents=[policy])
     p.add_argument("name", nargs="?")
     p.add_argument("--auto", action="store_true")
@@ -89,6 +94,9 @@ def parse(argv=None):
     check(0 <= c.threshold_5h <= 100 and 0 <= c.threshold_7d <= 100
           and 0 < c.interval < math.inf and 0 <= c.min_interval < math.inf
           and 0 <= c.quota_ttl < math.inf and 0 <= c.refresh_interval < math.inf, "阈值或间隔无效")
+    if c.command == "fingerprint":
+        fingerprint.validate(c.model if c.model is not None else fingerprint.DEFAULTS["fingerprint_model"],
+                             c.effort if c.effort is not None else fingerprint.DEFAULTS["fingerprint_effort"])
     c.priority = c.priority.split(",") if c.priority else []
     for name in c.priority:
         valid_name(name)
@@ -156,7 +164,7 @@ def main(argv=None):
                 time.sleep(c.interval)
         else:
             params = {k: v for k, v in vars(c).items()
-                      if k in ("name", "force", "auto", "allow_untracked")}
+                      if k in ("name", "force", "auto", "allow_untracked", "model", "effort")}
             output(Store(c).run(c.command, **params))
         return 0
     except KeyboardInterrupt:

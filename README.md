@@ -1,7 +1,7 @@
 # Codex Switcher
 
-轻量、零外部依赖的本机 **Codex 多账号 / 多空间切换工具**（支持同一 ChatGPT 账号下的个人空间 + 团队空间，或多个独立账号）。  
-仅使用 Python 3.12+ 标准库，内置免构建中文 Web 管理页、本机 HTTP API、CLI 工具与后台定时巡检，面向人工日常使用与自动化 Agent 调度。
+轻量的本机 **Codex 多账号 / 多空间切换工具**（支持同一 ChatGPT 账号下的个人空间 + 团队空间，或多个独立账号）。
+使用 Python 3.12+ 和 lmfpd，内置免构建中文 Web 管理页、本机 HTTP API、CLI 工具与后台定时巡检，面向人工日常使用与自动化 Agent 调度。
 
 ![Codex Switcher 界面预览](docs/screenshot.png)
 
@@ -32,7 +32,7 @@ git clone https://github.com/XingHehy/codex-switcher.git
 cd codex-switcher
 ```
 
-> 环境要求：Python 3.12+，无需安装任何第三方依赖。也可在虚拟环境中执行 `python3 -m pip install .` 安装 `codex-switcher` 命令。
+> 环境要求：Python 3.12+。建议在虚拟环境中执行 `python3 -m pip install .` 安装命令和依赖。直接运行源码时，用启动服务的同一解释器执行 `python3 -m pip install lmfpd`。
 
 ### 2. 启动本机 Web 管理页与 HTTP 服务
 
@@ -63,6 +63,24 @@ CODEX_SWITCHER_API_TOKEN="你的访问密码" python3 -m codex_switcher serve --
 - 「立即预热」和 `codex-switcher warmup [name] [--force]` 可在关闭定时后手动使用。省略名称处理所有参与的启用账号。每次先查实时额度，5h 已开始且未重置时跳过（`window_active`）。强制模式仅绕过此项。7d 耗尽或接口报告限额（`quota_exhausted`）、缺少 5h 数据、探测失败或账号停用时均不发模型请求。
 - 每次实际调用会消耗少量额度。需要可用的 Codex CLI（可用 `CODEX_BIN` 指定）和账号可用的 `gpt-6-luna` 模型。使用独立临时 `CODEX_HOME`、0600 凭据和空工作目录，执行只读、低推理强度的 `codex exec` 请求回复 `ok`，40 秒超时，结束后清理。不会切号或写入当前登录文件。备用账号按原有逻辑在 401 后刷新，子进程不携带可用刷新令牌。
 - CLI 和 HTTP 的结果数组逐账号返回 `name`、`at`、`slot`、`status`、`reason`。成功表示 CLI 正常结束，实际重置时间以之后的实时额度为准。账号行显示最近一次记录。
+
+## 自动测降智（模型指纹）
+
+升级并重启 `serve`，刷新管理页。在「降智检测」列勾选需要监控的账号，再打开概览的「自动测降智」。两级开关默认均关闭。默认每 60 分钟依次检测，开启或调整间隔后等一个完整间隔开始首轮。间隔设为 0 暂停定时检测，其余值须为至少 30 的整数分钟。
+
+**「降智自动停用」默认开启，手动检测也生效。** 只想观察时请先关闭它。确认降智后停用该档案，若完成时仍是活跃号，使用现有切号流程切到有余量的备用号，与额度巡检的自动切号开关独立。无可用备用号时保留当前登录并记录原因。恢复参与切号需要手动启用账号。
+
+```bash
+codex-switcher fingerprint team5x --model gpt-6.3-astra --effort medium
+codex-switcher fingerprint
+```
+
+- 「立即测降智」或省略名称只测已勾选且启用的账号。行末「··· → 测降智」或指定名称可单独测试未勾选的账号。默认跳过停用、额度耗尽的账号。手动 `--force` 可绕过停用和额度检查，未指定名称时仍限勾选范围。
+- [lmfpd Python SDK](https://pypi.org/project/lmfpd/) 0.4.0 没有 CLI 入口。程序用当前 Python 生成三道题，调用本机 Codex CLI（可设 `CODEX_BIN`）并行采样，再由 SDK 严格评分。首次需要联网下载参考库，缓存于 `~/.cache/lmfpd/data.bin`。每轮最多 150 秒，消耗 3 次模型请求，复测时合计 6 次。采样复用预热隔离机制，临时凭据权限为 0600，清空刷新令牌和 API Key，结束后清理进程组和临时目录。
+- 第一候选与目标同名（忽略大小写）且置信度 ≥50% 为正常。模型不匹配或置信度 <30% 时复测一次，连续两次异常才确认降智。匹配但置信度在 [30%, 50%)、样本不足、目标不在参考库或执行失败均标为未判定，不停用。置信度是参考库内的相对概率，无法证明服务端实际使用的模型。
+- `POST /settings` 可更新 `fingerprint_enabled`、`fingerprint_interval_minutes`、`fingerprint_model`（默认 `gpt-6.3-astra`）、`fingerprint_effort`（默认 `medium`）和 `fingerprint_auto_disable`。账号独立开关通过 `POST /profiles/team5x/update` 传 `{"fingerprint_enabled":true}`。
+- `GET /status` 的 `data` 和 `GET /profiles` 的响应顶层提供全局指纹配置和 `next_fingerprint_at`（东八区时间或 null）。后者的 `data` 仍是账号数组。账号含 `last_fingerprint_at`（Unix 秒）、`last_fingerprint_status`（`ok/degraded/failed/skipped`）、`last_fingerprint_model`、`last_fingerprint_confidence`、`last_fingerprint_reason`。
+- 悬停或聚焦检测结果可查看 `fingerprint_history`，按新到旧保留最近 3 条。每条含 `at/status/target_model/reason` 及前三名 `candidates`（`rank/model/score/confidence`，置信度单位为百分比）。复测仅记录最终一轮，无有效评分时列表为空。不会保存题目或模型原始回复。
 
 ## Agent / 自动化接入
 
@@ -122,6 +140,7 @@ python3 -m codex_switcher list
 python3 -m codex_switcher status
 python3 -m codex_switcher probe [别名]
 python3 -m codex_switcher warmup [别名] [--force]
+python3 -m codex_switcher fingerprint [别名] [--model M] [--effort E] [--force]
 python3 -m codex_switcher switch <别名> [--force] [--allow-untracked]
 python3 -m codex_switcher switch --auto [--force]
 python3 -m codex_switcher sync
@@ -141,6 +160,10 @@ python3 -m codex_switcher launchd-plist [--mode serve|daemon]
 
 仅 `GET /`、`GET /static/app.css`、`GET /static/app.js` 公开；配置 `--token` 后下表所有接口均需 Bearer 鉴权，请求体最大 256 KiB。
 
+`POST /warmup` 和 `POST /fingerprint` 默认异步执行。服务校验参数并预留账号后立即返回，例如 `{"ok":true,"data":{"started":true,"async":true,"targets":["work"],"already_running":["team5x"]}}`。`targets` 是本次新接收的账号，列表为空时 `started` 为 false。同一账号的同类任务不会重复启动。需要等待逐账号结果数组的脚本请在请求体中加 `"sync":true`。两个 CLI 命令仍同步返回完整 JSON。
+
+`GET /status` 和 `GET /profiles` 的账号对象含 `warmup_running` 和 `fingerprint_running`，涵盖排队和执行中的手动、定时任务。任务结束后读取对应的 `last_warmup_status` 或 `last_fingerprint_status` 查看结果。管理页运行期间约每 2 秒刷新，空闲时每 60 秒刷新，临近计划时间会提前检查。
+
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /health` | 健康检查 |
@@ -149,11 +172,12 @@ python3 -m codex_switcher launchd-plist [--mode serve|daemon]
 | `POST /quota/refresh` | 直查官方实时额度：`{}` 刷全部，`{"name":"..."}` 刷单号 |
 | `POST /switch` | 自动或指定切号：`{"auto":true}` 或 `{"name":"...","force":false}` |
 | `POST /settings` | 持久化更新 `auto_switch`（布尔）、`refresh_minutes`（0–1440 整数）、`warmup_enabled`（布尔）、`warmup_times`（如 `["05:29","20:35"]` 或 `[]`） |
+| `POST /fingerprint` | `{}` 检测已勾选账号，或 `{"name":"team5x","model":"gpt-6.3-astra","effort":"medium","force":false}` |
 | `POST /warmup` | `{}` 预热全部参与账号，或 `{"name":"work","force":false}` 指定单个账号 |
 | `POST /sync` | 将 `~/.codex/auth.json` 最新登录态回存至当前档案 |
 | `POST /daemon/check` | 立即执行一轮守护巡检（支持 `{"dry_run":true}`） |
 | `POST /profiles/save` / `/profiles/import` | 归档当前登录或导入完整 `auth.json` |
-| `POST /profiles/{name}/update` | 更新 `rename`、`note`、`priority`、`enabled`、`warmup_enabled`（布尔） |
+| `POST /profiles/{name}/update` | 更新 `rename`、`note`、`priority`、`enabled`、`warmup_enabled`、`fingerprint_enabled`（布尔） |
 | `POST /profiles/{name}/refresh` | 轮换备用档案 OAuth 凭据（活跃档案需 `force: true`） |
 | `DELETE /profiles/{name}` | 删除归档档案（保留当前 `~/.codex/auth.json`） |
 | `POST /login/start`、`GET /login/status/{id}`、`POST /login/cancel/{id}` | 启动、轮询或取消隔离登录任务 |
@@ -198,6 +222,8 @@ codex_switcher/
 ├── __main__.py   # CLI 入口与 launchd-plist 生成
 ├── api.py        # 本机 HTTP 服务、鉴权与后台定时刷新线程
 ├── core.py       # Store 核心协调层（档案 CRUD、探测、切号、设置）
+├── fingerprint.py  # 指纹检测、复测和调度
+├── _fingerprint_worker.py  # SDK 出题、Codex 采样与评分
 ├── warmup.py     # 东八区定时预热、额度判断和隔离执行
 ├── policy.py     # 纯策略逻辑（候选排序、耗尽判定、最早恢复计算）
 ├── quota.py      # 官方实时额度抓取与东八区时间格式化

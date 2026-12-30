@@ -7,7 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import warmup
+from . import fingerprint, warmup
 from .core import Store
 from .login import Jobs
 from .storage import Error, check
@@ -74,7 +74,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path.startswith("/login/status/"):
                     result = self.server.jobs.get(self.path.removeprefix("/login/status/")).status()
                 elif self.path in ("/status", "/profiles"):
-                    result = Store(config).run("status" if self.path == "/status" else "list")
+                    result = Store(config).run("status")
+                    if self.path == "/profiles":
+                        # Keep the existing data array for older clients.
+                        return self.reply(200, dict(ok=True, data=result["profiles"],
+                                                    next_fingerprint_at=result["next_fingerprint_at"],
+                                                    **{k: result[k] for k in fingerprint.DEFAULTS}))
                 else:
                     return self.send_error(404)
             else:
@@ -99,8 +104,10 @@ class Handler(BaseHTTPRequestHandler):
             "/profiles/import": ("import_profile", {"name", "auth"}),
             "/profiles/save": ("save", {"name"}),
             "/quota/refresh": ("probe", {"name"}),
-            "/settings": ("settings", {"auto_switch", "refresh_minutes", "warmup_enabled", "warmup_times"}),
-            "/warmup": ("warmup", {"name", "force"}),
+            "/settings": ("settings", {"auto_switch", "refresh_minutes", "warmup_enabled", "warmup_times",
+                                       *fingerprint.DEFAULTS}),
+            "/fingerprint": ("fingerprint", {"name", "model", "effort", "force", "sync"}),
+            "/warmup": ("warmup", {"name", "force", "sync"}),
             "/switch": ("switch", {"name", "auto", "allow_untracked", "force"}),
             "/sync": ("sync", set()),
             "/daemon/check": ("monitor", {"dry_run"}),
@@ -121,23 +128,29 @@ class Handler(BaseHTTPRequestHandler):
             if match[2] == "refresh":
                 command, fields = "refresh", {"force"}
             else:
-                command, fields = "edit", {"rename", "note", "priority", "enabled", "warmup_enabled"}
+                command, fields = "edit", {"rename", "note", "priority", "enabled", "warmup_enabled",
+                                          "fingerprint_enabled"}
         else:
             check(self.path in routes, "未知接口")
             command, fields = routes[self.path]
         types = {"name": str, "rename": str, "note": str, "auth": dict, "priority": int,
-                 "refresh_minutes": int, "warmup_times": list}
+                 "refresh_minutes": int, "warmup_times": list, "model": str, "effort": str,
+                 **{k: type(v) for k, v in fingerprint.DEFAULTS.items()}}
         check(args.keys() <= fields and all(type(v) is types.get(k, bool) for k, v in args.items()),
               "参数无效")
         if command == "import_profile":
             check("auth" in args, "缺少档案参数")
         if match:
             args["name"] = match[1]
+        if command in ("warmup", "fingerprint"):
+            return store.run(command, background=not args.pop("sync", False), **args)
         result = store.run(command, **args)
         if command == "settings":
             if args.keys() & {"auto_switch", "refresh_minutes"}:
                 self.server.wake_refresh()
             self.server.wake_warmup()
+        if args.keys() & fingerprint.DEFAULTS.keys():
+            self.server.wake_fingerprint()
         return result
 
 
@@ -154,11 +167,29 @@ class Server(ThreadingHTTPServer):
         self._warmup_thread = None
         self._refresh_thread = None
         super().__init__(("127.0.0.1", config.port), Handler)
+        self._wake_fingerprint = threading.Event()
+        self._fingerprint_thread = threading.Thread(target=self._fingerprint_loop, daemon=True)
+        self._fingerprint_thread.start()
         if getattr(config, "usage_url", ""):
             self._refresh_thread = threading.Thread(target=self._refresh_loop, daemon=True)
             self._refresh_thread.start()
             self._warmup_thread = threading.Thread(target=self._warmup_loop, daemon=True)
             self._warmup_thread.start()
+
+    def wake_fingerprint(self):
+        self._wake_fingerprint.set()
+
+    def _fingerprint_loop(self):
+        while not self._stop_refresh.is_set():
+            self._wake_fingerprint.clear()
+            if self._stop_refresh.is_set():
+                break
+            try:
+                if fingerprint.claim(self.config.home):
+                    Store(self.config).run("fingerprint", scheduled=True, stop=self._stop_refresh)
+            except Exception:
+                print("定时测降智失败", file=sys.stderr)
+            self._wake_fingerprint.wait(15)
 
     def _warmup_loop(self):
         while not self._stop_refresh.is_set():
@@ -209,6 +240,8 @@ class Server(ThreadingHTTPServer):
         self._stop_refresh.set()
         self._wake_refresh.set()
         self._wake_warmup.set()
+        self.wake_fingerprint()
+        self._fingerprint_thread.join()
         if self._warmup_thread:
             self._warmup_thread.join()
         super().server_close()

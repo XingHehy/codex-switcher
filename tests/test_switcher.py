@@ -190,7 +190,7 @@ class TestSwitcher(unittest.TestCase):
             self.assertIn("#overview", css)
             mime, js = fetch("/static/app.js", 200)
             self.assertEqual(mime, "application/javascript; charset=utf-8")
-            self.assertIn("sessionStorage", js)
+            self.assertIn("localStorage", js)
             self.assertIn("/quota/refresh", js)
             fetch("/static/app.js", 403, headers={"Origin": "http://other.example"})
             fetch("/static/app.js", 401, "POST")

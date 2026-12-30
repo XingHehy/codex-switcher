@@ -73,9 +73,19 @@ class TestWarmup(unittest.TestCase):
         self.assertIsNone(self.store.run("status")["next_warmup_at"])
 
     def test_quota(self):
+        only_7d_active = dict(plan="self_serve_business_prolite", fetched_at=1, limit_reached=False,
+                              windows={"7d": dict(remaining_pct=94, resets_at=4000000000)})
+        only_7d_full = dict(plan="self_serve_business_prolite", fetched_at=1, limit_reached=False,
+                            windows={"7d": dict(remaining_pct=100, resets_at=4000000000)})
+        only_7d_expired = dict(plan="self_serve_business_prolite", fetched_at=1, limit_reached=False,
+                               windows={"7d": dict(remaining_pct=94, resets_at=1)})
+        empty_w = dict(plan=None, fetched_at=1, limit_reached=False, windows={})
         for response, force, reason in [
                 (usage(99), False, "window_active"), (usage(99), True, None),
                 (usage(80, 0), True, "quota_exhausted"), (usage(limited=True), True, "quota_exhausted"),
+                (only_7d_active, False, "window_7d_active"), (only_7d_active, True, None),
+                (only_7d_full, False, None), (only_7d_expired, False, None),
+                (empty_w, False, "quota_unavailable"),
                 (usage(80, reset=1), False, None), (usage(), False, None)]:
             self.fetch.return_value = response
             self.execute.reset_mock()
@@ -131,26 +141,41 @@ class TestWarmup(unittest.TestCase):
             request(url, bad, 400)
         request("/settings", {"warmup_times": ["21:20"], "warmup_enabled": False})
         request("/profiles/a/update", {"warmup_enabled": False})
-        self.assertEqual(request("/warmup", {}), [])
+        self.assertEqual(request("/warmup", {"sync": True}), [])
         self.assertFalse(request("/status")["profiles"][0]["warmup_enabled"])
         request("/profiles/a/update", {"warmup_enabled": True})
         self.fetch.return_value = usage(90)
-        self.assertEqual(request("/warmup", {"name": "a", "force": True})[0]["status"], "success")
+        self.assertEqual(request("/warmup", {"name": "a", "force": True, "sync": True})[0]["status"], "success")
         st = request("/status")
         self.assertEqual(st["warmup_times"], ["21:20"])
         self.assertIsNone(st["next_warmup_at"])
         self.assertEqual(st["active"]["last_warmup_status"], "success")
 
+    def test_stale_running_after_restart(self):
+        state = read(self.store.state_path)
+        state["profiles"]["a"].update(last_warmup_status="running", last_warmup_at=4000000000)
+        atomic(self.store.state_path, state)
+        active = Store(self.config).run("status")["active"]
+        self.assertFalse(active["warmup_running"])
+        self.assertIsNone(active["last_warmup_status"])
+        self.assertEqual(self.store.run("warmup")[0]["status"], "success")
+
     def test_server_wake(self):
         now = datetime.fromisoformat("2026-01-01T23:59:20+08:00").timestamp()
         self.enterContext(patch("time.time", return_value=now))
-        event = threading.Event()
-        self.execute.side_effect = lambda _: event.set()
+        event, release = threading.Event(), threading.Event()
+        self.execute.side_effect = lambda _: event.set() or release.wait(5)
         self.store.run("settings", refresh_minutes=0, warmup_times=[])
         with Server(self.config) as server:
             self.store.run("settings", warmup_times=["23:59"])
             server.wake_warmup()
-            self.assertTrue(event.wait(3))
+            try:
+                self.assertTrue(event.wait(3))
+                self.assertTrue(self.store.run("status")["active"]["warmup_running"])
+                job = self.store.run("warmup", name="a", background=True)
+                self.assertEqual(job["already_running"], ["a"])
+            finally:
+                release.set()
         self.execute.assert_called_once()
         st = self.store.run("status")
         self.assertEqual(st["active"]["last_warmup_slot"], "2026-01-01 23:59")

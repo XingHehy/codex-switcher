@@ -5,6 +5,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -56,19 +57,21 @@ def skip_reason(meta, now, force):
     if meta["limit_reached"] or w.get("7d", {}).get("remaining_pct", 100) <= 0:
         return "quota_exhausted"
     five = w.get("5h")
-    if not five:
+    seven = w.get("7d")
+    target = five or seven
+    if not target:
         return "quota_unavailable"
-    reset = five.get("resets_at")
-    if not force and five["remaining_pct"] < 100 and (reset is None or reset > now):
-        return "window_active"
+    reset = target.get("resets_at")
+    if not force and target["remaining_pct"] < 100 and (reset is None or reset > now):
+        return "window_active" if five else "window_7d_active"
     return None
 
 
-def execute(doc):
-    from .login import binary, _extra_path_entries
+@contextmanager
+def isolated(doc, prefix):
+    from .login import _extra_path_entries
 
-    exe = binary()
-    with tempfile.TemporaryDirectory(prefix="codex-warmup-") as root:
+    with tempfile.TemporaryDirectory(prefix=prefix) as root:
         home = Path(root) / "codex"
         work = Path(root) / "empty"
         work.mkdir(mode=0o700)
@@ -79,6 +82,14 @@ def execute(doc):
                if not k.startswith(("CODEX_", "OPENAI_")) and k not in ("PWD", "OLDPWD")}
         env.update(HOME=root, CODEX_HOME=str(home),
                    PATH=os.pathsep.join([*os.get_exec_path(), *_extra_path_entries()]))
+        yield work, env
+
+
+def execute(doc):
+    from .login import binary
+
+    exe = binary()
+    with isolated(doc, "codex-warmup-") as (work, env):
         cmd = [exe, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
                "--ignore-user-config", "-c", 'cli_auth_credentials_store="file"',
                "--web-search", "disabled", "--no-subagents", "--no-read-memories",
