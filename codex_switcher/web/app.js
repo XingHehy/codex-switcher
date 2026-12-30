@@ -331,22 +331,37 @@ function row(p){
   function btn(text,fn,disabled=false,cls="",tip=""){
     const b=el("button",text,cls);b.type="button";b.disabled=disabled;b.onclick=fn;if(tip)b.title=tip;ops.append(b);return b;
   }
-  btn("切换",()=>{
-    if(p.limit_reached||(p.cooldown&&p.cooldown.length)){
-      if(!confirm("档案 "+p.name+" 当前无可用额度，确定要强制切换吗？"))return;
-      return act("/switch",{name:p.name,force:true});
-    }
-    return act("/switch",{name:p.name});
+  btn("切换",async()=>{
+    const exhausted=!!(p.limit_reached||(p.cooldown&&p.cooldown.length));
+    const ok=await askConfirm(exhausted
+      ?{title:"确认强制切换",body:`档案 ${p.name} 当前无可用额度或处于冷却中，确定要强制切换吗？`,
+        hint:"强制切换将立即替换 ~/.codex/auth.json，仅对新启动或续跑的 Codex 会话生效。",okText:"强制切换",danger:true}
+      :{title:"确认切换账号",body:`确定将当前活跃账号切换为 ${p.name} 吗？`,
+        hint:"切号仅对新启动或续跑的 Codex 会话生效，不影响已打开的旧会话。",okText:"确认切换"});
+    if(!ok)return;
+    return act("/switch",exhausted?{name:p.name,force:true}:{name:p.name});
   },p.active);
   btn("刷新",()=>act("/quota/refresh",{name:p.name},"POST","正在刷新 "+p.name+" 实时额度…"),false,"","直查该账号最新 5h/7d 余量");
   const more=el("button","···","ops-more-btn");
   more.type="button";more.title="更多操作";more.setAttribute("aria-label","更多操作");
   more.onclick=()=>openOpsMenu(more,[
     {text:"测降智",fn:()=>startTask("fingerprint",p.name),disabled:p.fingerprint_running,tip:"检测该账号，可能消耗 3 至 6 次请求"},
-    {text:"刷新令牌",fn:()=>act(url+"/refresh",{force:false},"POST","正在刷新 "+p.name+" OAuth 令牌…"),disabled:p.active,tip:p.active?"活跃账号由 Codex 自动刷新令牌":"主动轮换该备用账号的 OAuth refresh_token"},
-    {text:p.enabled?"停用":"启用",fn:()=>act(url+"/update",{enabled:!p.enabled})},
+    {text:"刷新令牌",fn:async()=>{
+      if(!await askConfirm({title:"确认刷新 OAuth 令牌",body:`确定主动轮换备用账号 ${p.name} 的 OAuth 令牌吗？`,
+        hint:"轮换后该账号原有 refresh_token 将失效，仅建议在令牌异常或需要主动保活时使用。",okText:"确认刷新"}))return;
+      return act(url+"/refresh",{force:false},"POST","正在刷新 "+p.name+" OAuth 令牌…");
+    },disabled:p.active,tip:p.active?"活跃账号由 Codex 自动刷新令牌":"主动轮换该备用账号的 OAuth refresh_token"},
+    {text:p.enabled?"停用":"启用",fn:async()=>{
+      if(p.enabled&&!await askConfirm({title:"确认停用账号",body:`确定停用账号 ${p.name} 吗？`,
+        hint:"停用后将不再参与自动切号、定时预热与自动测降智，可随时重新启用。",okText:"确认停用",danger:true}))return;
+      return act(url+"/update",{enabled:!p.enabled});
+    }},
     {text:"编辑",fn:()=>edit(p)},
-    {text:"删除",fn:()=>{if(confirm("删除档案 "+p.name+"？此操作不可恢复，当前登录文件保留。"))act(url,undefined,"DELETE")},cls:"danger"},
+    {text:"删除",fn:async()=>{
+      if(!await askConfirm({title:"确认删除档案",body:`确定删除档案 ${p.name} 吗？此操作不可恢复。`,
+        hint:"仅删除切换器中的归档记录，当前 ~/.codex/auth.json 保留不变。",okText:"确认删除",danger:true}))return;
+      return act(url,undefined,"DELETE");
+    },cls:"danger"},
   ]);
   ops.append(more);
   tdOps.append(ops);
@@ -468,9 +483,12 @@ async function act(path,data,method,pendingText="正在处理…"){
     return profiles;
   }catch(err){
     const text=typeof err==="string"?err:"操作失败，请重试";
-    if(path==="/switch"&&data?.name&&!data.force&&text.includes("--force")&&confirm(text+"\n\n是否强制切换？")){
-      busy=false;
-      return act("/switch",{...data,force:true},method,pendingText);
+    if(path==="/switch"&&data?.name&&!data.force&&text.includes("--force")){
+      if(await askConfirm({title:"确认强制切换",body:text,hint:"强制切换将忽略额度限制并立即替换当前活跃登录。",okText:"强制切换",danger:true})){
+        busy=false;
+        return act("/switch",{...data,force:true},method,pendingText);
+      }
+      return;
     }
     if($("dialog").open)$("problem").textContent=text;
     else message(text,"bad");
@@ -623,6 +641,30 @@ function openAuth(errMsg=""){
   if(!$("authDialog").open)$("authDialog").showModal();
   $("authPass").focus();
 }
+let confirmResolver=null;
+function closeConfirm(result){
+  const dlg=$("confirmDialog");
+  if(dlg.open)dlg.close();
+  if(confirmResolver){const r=confirmResolver;confirmResolver=null;r(result)}
+}
+function askConfirm({title,body,hint="",okText="确定",danger=false}){
+  if(confirmResolver)closeConfirm(false);
+  $("confirmTitle").textContent=title;
+  $("confirmBody").textContent=body;
+  $("confirmHint").textContent=hint;
+  $("confirmHint").hidden=!hint;
+  const ok=$("confirmOk");
+  ok.textContent=okText;
+  ok.className=danger?"danger-solid":"primary";
+  const dlg=$("confirmDialog");
+  dlg.showModal();
+  ok.focus();
+  return new Promise(resolve=>{confirmResolver=resolve});
+}
+$("confirmCancel").onclick=()=>closeConfirm(false);
+$("confirmOk").onclick=()=>closeConfirm(true);
+$("confirmDialog").oncancel=e=>{e.preventDefault();closeConfirm(false)};
+$("confirmDialog").onclick=e=>{if(e.target===$("confirmDialog"))closeConfirm(false)};
 if(AUTH_REQUIRED)$("lockBtn").hidden=false;
 $("lockBtn").onclick=()=>{
   localStorage.removeItem("switcher");

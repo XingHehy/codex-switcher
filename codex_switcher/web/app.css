@@ -138,3 +138,8 @@ footer{margin-top:18px}
 .task-running::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 @media(prefers-reduced-motion:no-preference){.task-running::before{animation:task-pulse 1s ease-in-out infinite alternate}}
 @keyframes task-pulse{to{opacity:.3}}
+.confirm-body{margin-top:10px;color:#273a49;line-height:1.6}
+.confirm-hint{margin-top:8px;color:#637582;line-height:1.5}
+.confirm-actions{justify-content:flex-end;gap:8px;margin-top:20px}
+.danger-solid,.danger-solid:hover:not(:disabled){background:#c53939;color:#fff;border-color:#c53939}
+.danger-solid:hover:not(:disabled){background:#a62b2b;border-color:#a62b2b}
