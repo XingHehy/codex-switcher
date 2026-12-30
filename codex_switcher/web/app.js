@@ -139,7 +139,7 @@ function planLabel(p){
   return planInfo(p).label;
 }
 const warmupLabels={running:"进行中",success:"成功",failed:"失败",skipped:"跳过",
-  disabled:"已停用",window_active:"5h 已开启",window_7d_active:"7d 已开启",
+  disabled:"已停用",window_active:"计时窗口已开启",window_7d_active:"计时窗口已开启",
   quota_exhausted:"额度耗尽",quota_unavailable:"额度未知",exec_failed:"调用失败",timeout:"超时"};
 let currentWarmupTimes=[];
 function renderWarmupChips(times){
@@ -305,8 +305,13 @@ function row(p){
       tdWarmup.append(el("small","预热中…","task-running"));
     }else if(p.last_warmup_at){
       const reason=warmupLabels[p.last_warmup_reason];
-      tdWarmup.append(el("small",`${when(p.last_warmup_at)} · ${warmupLabels[p.last_warmup_status]}`+(reason?" · "+reason:""),
-        "warmup-meta"+(p.last_warmup_status==="failed"?" danger":"")));
+      const statusText=warmupLabels[p.last_warmup_status]||"";
+      const text=p.last_warmup_status==="success"
+        ?"计时窗口已开启"
+        :(reason||statusText);
+      const meta=el("small",text,"warmup-meta"+(p.last_warmup_status==="failed"?" danger":""));
+      meta.title=`${when(p.last_warmup_at)} · ${statusText}${reason?" · "+reason:""}`;
+      tdWarmup.append(meta);
     }else{
       tdWarmup.append(el("small","尚未预热","warmup-meta"));
     }

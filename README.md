@@ -18,8 +18,8 @@
 - **安全的 `refresh_token` 保护**：
   - 切号前自动将 `~/.codex/auth.json` 中 Codex 运行时轮换出的最新 `refresh_token` 回存至原档案，再原子替换目标档案；
   - 备用账号遇 `401` 自动 OAuth 刷新重试一次；活跃账号禁止抢刷，避免与运行中的 Codex 竞争一次性 `refresh_token`。
-- **开箱即用的 Web 管理页**：双同心圆环展示 `5h` / `7d` 余量、一键浏览器/设备码隔离登录（不覆盖当前在用登录态）、后台自动切号开关（默认关闭）、可调定时刷新间隔（默认 30 分钟），内置 HTTP API / CLI 双 Tab 调用文档。
-- **可选密码访问**：默认本机免密直进；启动时传入 `--token`（或 `CODEX_SWITCHER_API_TOKEN`）后自动启用密码解锁弹窗与 Bearer 鉴权。
+- **开箱即用的 Web 管理页**：双同心圆环展示 `5h` / `7d` 余量（悬停重置倒计时看具体日期）、可读套餐徽章（`Plus` / `Pro` / `Team Plus` / `Team Pro Lite` 等）、一键浏览器/设备码隔离登录、后台自动切号开关（默认关闭）、可调定时刷新间隔（默认 30 分钟）、定时预热与自动测降智后台异步执行与实时进度提示，内置 HTTP API / CLI 双 Tab 调用文档。
+- **可选密码访问**：默认本机免密直进；启动时传入 `--token`（或 `CODEX_SWITCHER_API_TOKEN`）后启用无状态 Bearer 鉴权与密码解锁弹窗，支持多端/多标签页同时访问（`localStorage` 持久化登录态，点击「锁定退出」可随时清除）。
 
 ---
 
@@ -32,9 +32,17 @@ git clone https://github.com/XingHehy/codex-switcher.git
 cd codex-switcher
 ```
 
-> 环境要求：Python 3.12+。建议在虚拟环境中执行 `python3 -m pip install .` 安装命令和依赖。直接运行源码时，用启动服务的同一解释器执行 `python3 -m pip install lmfpd`。
+> 环境要求：Python 3.12+。建议在虚拟环境中执行 `python3 -m pip install .` 安装命令（提供 `codex-switcher` 与 `codex_switcher` 入口）和 `lmfpd` 依赖；直接运行源码时，用启动服务的同一解释器执行 `python3 -m pip install lmfpd`。
 
 ### 2. 启动本机 Web 管理页与 HTTP 服务
+
+macOS 推荐直接运行一键安装脚本，同时安装全局命令（`codex_switcher` / `codex-switcher`）与开机常驻系统服务：
+
+```bash
+./scripts/install-macos.sh --port 18765 --token "你的访问密码"
+```
+
+也可以手动临时启动：
 
 ```bash
 python3 -m codex_switcher serve --port 18765 --refresh-interval 1800
@@ -55,12 +63,15 @@ CODEX_SWITCHER_API_TOKEN="你的访问密码" python3 -m codex_switcher serve --
 
 ---
 
-## 5h 定时预热
+## 定时预热（5h / 7d 窗口）
 
-升级后重启 `serve` 并刷新管理页。默认每天东八区 **05:29、10:31、15:33、20:35** 检查所有启用且参与预热的账号。定时预热和各账号「参与预热」默认开启。顶部可编辑逗号分隔的时间并点击「保存时间」，清空后保存可取消全部时间点。只接受 24 小时制 `HH:MM`，自动去重、排序。
+升级后重启 `serve` 并刷新管理页。默认每天东八区 **05:29、10:31、15:33、20:35** 检查所有启用且勾选「预热」的账号。定时预热和各账号「预热」默认开启。顶部可直接通过时间选择器添加或删除 `HH:MM` 时间点（24 小时制，自动去重、排序，全部清空即取消定时）。
 
 - 仅 `serve` 在实时额度模式下每 15 秒检查一次，独立于定时刷新和自动切号。仅在目标分钟触发，先持久化当天时间点再执行，重启不重复，错过或中断不补发。
-- 「立即预热」和 `codex-switcher warmup [name] [--force]` 可在关闭定时后手动使用。省略名称处理所有参与的启用账号。每次先查实时额度，5h 已开始且未重置时跳过（`window_active`）。强制模式仅绕过此项。7d 耗尽或接口报告限额（`quota_exhausted`）、缺少 5h 数据、探测失败或账号停用时均不发模型请求。
+- 「立即预热」和 `codex-switcher warmup [name] [--force]` 可在关闭定时后手动使用。省略名称处理所有参与的启用账号。每次先查实时额度：
+  - 有 `5h` 窗口的账号（如 `Plus` / `Team Plus`）：`5h` 已开启且未重置时跳过（`window_active`）；
+  - 仅 `7d` 窗口的账号（如 `Pro` / `Team Pro Lite`）：`7d` 已开启且未重置时跳过（`window_7d_active`），满额或过期时正常预热；
+  - 强制模式（`--force`）仅绕过窗口已开启检查；`7d` 耗尽或接口报告限额（`quota_exhausted`）、完全无窗口数据（`quota_unavailable`）、探测失败或账号停用时均不发模型请求。
 - 每次实际调用会消耗少量额度。需要可用的 Codex CLI（可用 `CODEX_BIN` 指定）和账号可用的 `gpt-6-luna` 模型。使用独立临时 `CODEX_HOME`、0600 凭据和空工作目录，执行只读、低推理强度的 `codex exec` 请求回复 `ok`，40 秒超时，结束后清理。不会切号或写入当前登录文件。备用账号按原有逻辑在 401 后刷新，子进程不携带可用刷新令牌。
 - CLI 和 HTTP 的结果数组逐账号返回 `name`、`at`、`slot`、`status`、`reason`。成功表示 CLI 正常结束，实际重置时间以之后的实时额度为准。账号行显示最近一次记录。
 
@@ -110,11 +121,13 @@ curl -sS -X POST http://127.0.0.1:18765/quota/refresh \
 
 ### CLI（服务未启动时可直接调用）
 
+安装全局命令后可直接运行 `codex_switcher` 或 `codex-switcher`（未安装时用 `python3 -m codex_switcher`）：
+
 ```bash
-python3 -m codex_switcher status
-python3 -m codex_switcher list
-python3 -m codex_switcher probe                 # 刷新全部已启用账号实时额度
-python3 -m codex_switcher switch --auto         # 自动切号
+codex_switcher status
+codex_switcher list
+codex_switcher probe                 # 刷新全部已启用账号实时额度
+codex_switcher switch --auto         # 自动切号
 ```
 
 ### 关键调度字段
@@ -186,7 +199,25 @@ python3 -m codex_switcher launchd-plist [--mode serve|daemon]
 
 ## macOS 开机常驻（launchd）
 
-内置 `launchd-plist` 默认生成 `serve` 模式的用户级常驻配置（含 `RunAtLoad` 与 `KeepAlive`，日志写入 `~/.codex-switcher/server.log`）：
+### 方式一：一键安装脚本（推荐）
+
+安装全局命令（`codex_switcher` / `codex-switcher`）并配置用户级 LaunchAgent（`RunAtLoad` + `KeepAlive`，日志写入 `~/.codex-switcher/server.log`，plist 权限自动设为 `0600`）：
+
+```bash
+./scripts/install-macos.sh --port 18765 --token "你的访问密码"
+```
+
+常用管理命令：
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/local.codex-switcher"   # 重启服务
+launchctl print "gui/$(id -u)/local.codex-switcher"          # 查看状态
+./scripts/install-macos.sh --uninstall                       # 卸载全局命令与服务
+```
+
+### 方式二：手动生成 plist
+
+内置 `launchd-plist` 默认生成 `serve` 模式的用户级常驻配置：
 
 ```bash
 umask 077
@@ -232,7 +263,11 @@ codex_switcher/
 ├── claims.py     # JWT 身份解析与自动命名
 ├── storage.py    # 原子落盘、文件锁与输入校验
 └── web/          # 零构建前端（index.html / app.css / app.js）
-tests/            # 单元测试（临时目录 + 回环 mock 服务，不触碰真实凭据）
+scripts/
+└── install-macos.sh  # macOS 全局命令与 LaunchAgent 一键安装/卸载脚本
+docs/
+└── screenshot.png    # Web 管理页最新预览截图（模拟数据）
+tests/                # 单元测试（临时目录 + 回环 mock 服务，不触碰真实凭据）
 ```
 
 运行全部单元测试：

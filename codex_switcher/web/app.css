@@ -1,7 +1,7 @@
 *{box-sizing:border-box}
 [hidden]{display:none !important}
 body{margin:0;background:#f4f6f8;color:#172737;font:14px/1.6 system-ui,-apple-system,sans-serif}
-main{width:min(1180px,95%);margin:24px auto 44px}
+main{width:min(1260px,95%);margin:24px auto 44px}
 header,section,.toolbar,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
 h1,h2,h3,p{margin:0}h1{font-size:21px}h2{font-size:17px}h3{font-size:15px}
