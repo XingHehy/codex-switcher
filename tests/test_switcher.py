@@ -855,3 +855,23 @@ class TestLiveQuota(unittest.TestCase):
             forced = req("/switch", {"name": "b", "force": True})
             self.assertEqual(forced["active"], "b")
 
+    def test_warmup_injects_system_proxies_without_overriding(self):
+        from codex_switcher.warmup import _inject_system_proxies
+
+        fake_proxies = {
+            "http": "http://127.0.0.1:7897",
+            "https": "http://127.0.0.1:7897",
+            "socks": "http://127.0.0.1:7897",
+        }
+        with patch("urllib.request.getproxies", return_value=fake_proxies):
+            env = {"PATH": "/usr/bin"}
+            _inject_system_proxies(env)
+            self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:7897")
+            self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:7897")
+            self.assertEqual(env["ALL_PROXY"], "http://127.0.0.1:7897")
+
+            custom = {"HTTPS_PROXY": "http://10.0.0.1:8080"}
+            _inject_system_proxies(custom)
+            self.assertEqual(custom["HTTPS_PROXY"], "http://10.0.0.1:8080")
+            self.assertEqual(custom["HTTP_PROXY"], "http://127.0.0.1:7897")
+

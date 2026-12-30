@@ -5,6 +5,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -67,6 +68,26 @@ def skip_reason(meta, now, force):
     return None
 
 
+def _inject_system_proxies(env):
+    """Populate proxy env vars from OS settings (e.g. macOS LaunchAgent lacks shell env)."""
+    keys = {k.lower() for k in env}
+    if {"http_proxy", "https_proxy", "all_proxy"} <= keys:
+        return
+    proxies = urllib.request.getproxies()
+    if not any(proxies.get(k) for k in ("http", "https", "socks")):
+        sysconf = getattr(urllib.request, "getproxies_macosx_sysconf", None)
+        if sysconf:
+            proxies = sysconf()
+    mapping = (
+        ("http_proxy", "HTTP_PROXY", proxies.get("http")),
+        ("https_proxy", "HTTPS_PROXY", proxies.get("https")),
+        ("all_proxy", "ALL_PROXY", proxies.get("socks") or proxies.get("https")),
+    )
+    for lower, upper, value in mapping:
+        if value and lower not in keys:
+            env[lower] = env[upper] = value
+
+
 @contextmanager
 def isolated(doc, prefix):
     from .login import _extra_path_entries
@@ -82,6 +103,7 @@ def isolated(doc, prefix):
                if not k.startswith(("CODEX_", "OPENAI_")) and k not in ("PWD", "OLDPWD")}
         env.update(HOME=root, CODEX_HOME=str(home),
                    PATH=os.pathsep.join([*os.get_exec_path(), *_extra_path_entries()]))
+        _inject_system_proxies(env)
         yield work, env
 
 
