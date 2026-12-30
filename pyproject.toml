@@ -11,6 +11,7 @@ description = "Local Codex profile and quota manager"
 
 [project.scripts]
 codex-switcher = "codex_switcher.__main__:main"
+codex_switcher = "codex_switcher.__main__:main"
 
 [tool.setuptools]
 packages = ["codex_switcher"]
