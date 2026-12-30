@@ -2,6 +2,7 @@
 const SVG_NS="http://www.w3.org/2000/svg";
 const PROJECT_DIR=document.body.dataset.projectDir;
 const PYTHON_BIN=document.body.dataset.pythonBin;
+const CLI_CMD=document.body.dataset.cliCmd;
 const AUTH_REQUIRED=document.body.dataset.authRequired==="1";
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
@@ -653,7 +654,7 @@ $("authForm").onsubmit=async e=>{
 
 // Populate Agent HTTP API & CLI docs
 const BASE=location.origin;
-const CLI=`cd "${PROJECT_DIR}" && "${PYTHON_BIN}" -m codex_switcher`;
+const CLI=CLI_CMD||`cd "${PROJECT_DIR}" && "${PYTHON_BIN}" -m codex_switcher`;
 $("baseUrl").textContent=BASE;
 $("httpHealth").textContent=`curl -sS ${BASE}/health`;
 $("httpStatus").textContent=`curl -sS ${BASE}/status`;
@@ -667,7 +668,7 @@ $("cliProbe").textContent=`# 刷新全部已启用账号\n${CLI} probe\n# 仅刷
 $("cliAuto").textContent=`${CLI} switch --auto`;
 $("cliManual").textContent=`# 安全切换\n${CLI} switch <档案名>\n# 强制切换\n${CLI} switch <档案名> --force`;
 
-let activeTab="http";
+let activeTab="cli";
 function setTab(which){
   activeTab=which;
   const isHttp=which==="http";

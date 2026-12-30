@@ -112,7 +112,7 @@ class TestSwitcher(unittest.TestCase):
         for p in (self.home, self.home / "profiles", self.state, self.profile("a"),
                   self.home / "switch.lock"):
             self.assertEqual(p.stat().st_mode & 0o777, 0o700 if p.is_dir() else 0o600)
-        self.assertEqual(self.cli("status")["active"]["account_key"], key("id-a"))
+        self.assertEqual(self.cli("status", "--full")["active"]["account_key"], key("id-a"))
         self.assertNotIn("SECRET", self.state.read_text())
         self.assertEqual(len(self.cli("list")), 2)
         self.cli("save", "../x", fail=True)
@@ -319,7 +319,7 @@ class TestSwitcher(unittest.TestCase):
         choice = self.once("--threshold-7d", "3", "--priority", "b,c,d")
         self.assertEqual(choice["active"], "c")
         self.assertEqual(choice["triggered"], ["7d"])
-        self.assertEqual(self.cli("status")["daemon"], choice)
+        self.assertEqual(self.cli("status", "--full")["daemon"], choice)
 
     def test_stale_and_bad_quota(self):
         self.setup_profiles()
@@ -414,8 +414,18 @@ class TestSwitcher(unittest.TestCase):
         self.assertEqual(first["masked_email"], "a***@example.com")
         self.assertEqual(first["plan_type"], "team")
         self.assertNotIn("alice@example.com", self.state.read_text())
-        self.assertEqual(self.cli("status")["active"], first)
-        self.assertEqual(self.cli("list"), [first])
+        self.assertEqual(self.cli("status", "--full")["active"], first)
+        self.assertEqual(self.cli("list", "--full"), [first])
+        compact_list = self.cli("list")
+        self.assertEqual(len(compact_list), 1)
+        self.assertEqual(compact_list[0]["plan_type"], "team")
+        self.assertEqual(compact_list[0]["plan_type_desc"], "Team Plus")
+        self.assertNotIn("fingerprint_history", compact_list[0])
+        self.assertNotIn("warmup_running", compact_list[0])
+        compact_status = self.cli("status")
+        self.assertNotIn("warmup_times", compact_status)
+        self.assertNotIn("daemon", compact_status)
+        self.assertEqual(compact_status["active"]["plan_type_desc"], "Team Plus")
         self.cli("disable", "alice-team")
         self.cli("edit", "alice-team", "--note", "old", "--priority", "2")
         new = self.jwt_login("one", plan="plus")
@@ -547,7 +557,7 @@ class TestLiveQuota(unittest.TestCase):
         self.responses["id-a"] = (200, usage_payload(used_5h=100, used_7d=16, limit_reached=True, allowed=False), {})
         self.responses["id-b"] = (200, usage_payload(used_5h=25.5, used_7d=40, plan="plus"), {})
 
-        result = self.cli("probe")
+        result = self.cli("probe", "--full")
         self.assertEqual(len(result), 2)
         by_name = {p["name"]: p for p in result}
 
@@ -572,6 +582,12 @@ class TestLiveQuota(unittest.TestCase):
             self.assertEqual(accept, "application/json")
             self.assertEqual(ua, "codex-cli")
         self.assertNotIn("SECRET", self.state.read_text())
+
+        compact_probe = self.cli("probe")
+        self.assertEqual(len(compact_probe), 2)
+        self.assertNotIn("fingerprint_history", compact_probe[0])
+        self.assertEqual({p["name"]: p["plan_type_desc"] for p in compact_probe},
+                         {"a": "Team Plus", "b": "Plus"})
 
     def test_limit_reached_blocks_even_with_nonzero_pct(self):
         from codex_switcher import quota as q
@@ -601,7 +617,7 @@ class TestLiveQuota(unittest.TestCase):
         res = self.cli("probe", "b")
         self.assertEqual(len(self.oauth.requests), 1)
         self.assertEqual(res["windows"]["5h"]["remaining_pct"], 90.0)
-        self.assertIsNone(res["quota_error"])
+        self.assertIsNone(res.get("quota_error"))
         saved_b = read(self.home / "profiles" / "b.json")
         self.assertEqual(saved_b["tokens"]["access_token"], "SECRET-refreshed")
         self.assertEqual(saved_b["tokens"]["refresh_token"], "SECRET-next")
@@ -633,7 +649,7 @@ class TestLiveQuota(unittest.TestCase):
         self.responses["id-a"] = active_race
         res2 = self.cli("probe", "a")
         self.assertEqual(len(self.oauth.requests), 0)
-        self.assertIsNone(res2["quota_error"])
+        self.assertIsNone(res2.get("quota_error"))
         self.assertEqual(res2["windows"]["5h"]["remaining_pct"], 70.0)
 
     def test_auto_switch_skips_exhausted_and_failed_candidates(self):

@@ -62,9 +62,12 @@ def parse(argv=None):
         if cmd == "refresh":
             p.add_argument("--force", action="store_true")
     for cmd in ("list", "status", "sync"):
-        subs.add_parser(cmd, parents=[policy])
+        p = subs.add_parser(cmd, parents=[policy])
+        if cmd in ("list", "status"):
+            p.add_argument("--full", action="store_true")
     p = subs.add_parser("probe", parents=[policy])
     p.add_argument("name", nargs="?")
+    p.add_argument("--full", action="store_true")
     p = subs.add_parser("warmup", allow_abbrev=False)
     p.add_argument("name", nargs="?", type=valid_name_or_error)
     p.add_argument("--force", action="store_true")
@@ -124,6 +127,60 @@ def output(data):
     print(json.dumps(data, ensure_ascii=False, allow_nan=False), flush=True)
 
 
+_COMPACT_PROFILE_KEYS = (
+    "name", "active", "enabled", "priority", "plan_type", "masked_email",
+    "windows", "limit_reached", "cooldown",
+)
+_COMPACT_OPTIONAL_KEYS = ("note", "quota_error")
+_COMPACT_STATUS_KEYS = (
+    "all_exhausted", "next_reset_at", "next_reset_iso", "retry_after_seconds", "message",
+)
+_PLAN_DESC = {
+    "plus": "Plus",
+    "prolite": "Pro Lite",
+    "pro": "Pro",
+    "promax": "Pro Max",
+    "team": "Team Plus",
+    "business": "Team Plus",
+    "self_serve_business_prolite": "Team Pro Lite",
+    "self_serve_business_pro": "Team Pro",
+    "self_serve_business_usage_based": "Team Usage",
+}
+
+
+def _compact_profile(p):
+    if not isinstance(p, dict):
+        return p
+    out = {}
+    for k in _COMPACT_PROFILE_KEYS:
+        if k == "plan_type":
+            raw_plan = p.get("plan_type") or p.get("plan")
+            if raw_plan:
+                out["plan_type"] = raw_plan
+                out["plan_type_desc"] = _PLAN_DESC.get(str(raw_plan).lower(), str(raw_plan))
+        elif k in p:
+            out[k] = p[k]
+    for k in _COMPACT_OPTIONAL_KEYS:
+        if p.get(k):
+            out[k] = p[k]
+    return out
+
+
+def _compact_cli(command, data):
+    if command == "list":
+        return [_compact_profile(p) for p in data]
+    if command == "probe":
+        return [_compact_profile(p) for p in data] if isinstance(data, list) else _compact_profile(data)
+    if command == "status" and isinstance(data, dict):
+        out = {"active": _compact_profile(data.get("active"))}
+        for k in _COMPACT_STATUS_KEYS:
+            if k in data:
+                out[k] = data[k]
+        out["profiles"] = [_compact_profile(p) for p in data.get("profiles", [])]
+        return out
+    return data
+
+
 def main(argv=None):
     try:
         c = parse(argv)
@@ -165,7 +222,10 @@ def main(argv=None):
         else:
             params = {k: v for k, v in vars(c).items()
                       if k in ("name", "force", "auto", "allow_untracked", "model", "effort")}
-            output(Store(c).run(c.command, **params))
+            result = Store(c).run(c.command, **params)
+            if c.command in ("list", "status", "probe") and not getattr(c, "full", False):
+                result = _compact_cli(c.command, result)
+            output(result)
         return 0
     except KeyboardInterrupt:
         return 130

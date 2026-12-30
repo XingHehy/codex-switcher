@@ -1,7 +1,9 @@
 import html
 import hmac
 import json
+import os
 import re
+import shutil
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +22,18 @@ ASSETS = {
 }
 CSP = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def _detect_cli_cmd():
+    for name in ("codex_switcher", "codex-switcher"):
+        if shutil.which(name):
+            return name
+    for directory in (Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        for name in ("codex_switcher", "codex-switcher"):
+            candidate = directory / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return name
+    return ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,9 +69,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/":
                 values = {"__PROJECT_DIR__": str(WEB.resolve().parent.parent),
                           "__PYTHON__": sys.executable,
+                          "__CLI_CMD__": _detect_cli_cmd(),
                           "__AUTH_REQUIRED__": "1" if config.token else "0"}
                 template = (WEB / "index.html").read_text(encoding="utf-8")
-                page = re.sub(r"__PROJECT_DIR__|__PYTHON__|__AUTH_REQUIRED__",
+                page = re.sub(r"__PROJECT_DIR__|__PYTHON__|__CLI_CMD__|__AUTH_REQUIRED__",
                               lambda m: html.escape(values[m[0]]), template)
                 return self.send_body(200, "text/html", page.encode("utf-8"))
             if self.path in ASSETS:

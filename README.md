@@ -124,11 +124,13 @@ curl -sS -X POST http://127.0.0.1:18765/quota/refresh \
 安装全局命令后可直接运行 `codex_switcher` 或 `codex-switcher`（未安装时用 `python3 -m codex_switcher`）：
 
 ```bash
-codex_switcher status
-codex_switcher list
-codex_switcher probe                 # 刷新全部已启用账号实时额度
+codex_switcher status [--full]
+codex_switcher list [--full]
+codex_switcher probe [--full]        # 刷新全部已启用账号实时额度
 codex_switcher switch --auto         # 自动切号
 ```
+
+> `list` / `status` / `probe` 默认输出面向 Agent 的精简 JSON（仅含账号核心信息、实时额度与调度字段）；传入 `--full` 返回与 Web 端一致的完整 JSON。
 
 ### 关键调度字段
 
@@ -149,9 +151,9 @@ codex_switcher switch --auto         # 自动切号
 ```bash
 python3 -m codex_switcher login [别名] [--device-auth]
 python3 -m codex_switcher save [别名]
-python3 -m codex_switcher list
-python3 -m codex_switcher status
-python3 -m codex_switcher probe [别名]
+python3 -m codex_switcher list [--full]
+python3 -m codex_switcher status [--full]
+python3 -m codex_switcher probe [别名] [--full]
 python3 -m codex_switcher warmup [别名] [--force]
 python3 -m codex_switcher fingerprint [别名] [--model M] [--effort E] [--force]
 python3 -m codex_switcher switch <别名> [--force] [--allow-untracked]

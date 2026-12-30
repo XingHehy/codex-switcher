@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script defer src="/static/app.js"></script>
 </head>
-<body data-project-dir="__PROJECT_DIR__" data-python-bin="__PYTHON__" data-auth-required="__AUTH_REQUIRED__">
+<body data-project-dir="__PROJECT_DIR__" data-python-bin="__PYTHON__" data-cli-cmd="__CLI_CMD__" data-auth-required="__AUTH_REQUIRED__">
 <div id="toast" role="status" aria-live="polite"></div>
 <main>
 <header><h1>Codex <span class="subtitle">Switcher</span></h1>
@@ -91,14 +91,14 @@
 </div>
 <div class="toolbar">
 <div class="tabs" role="tablist">
-<button type="button" class="tab active" id="tabHttp" role="tab" aria-selected="true">HTTP API</button>
-<button type="button" class="tab" id="tabCli" role="tab" aria-selected="false">CLI 命令</button>
+<button type="button" class="tab active" id="tabCli" role="tab" aria-selected="true">CLI 命令</button>
+<button type="button" class="tab" id="tabHttp" role="tab" aria-selected="false">HTTP API</button>
 </div>
 <button type="button" id="copyDoc">复制当前文档给 Agent</button>
 </div>
 </div>
 
-<div class="docs-body" id="panelHttp" role="tabpanel">
+<div class="docs-body" id="panelHttp" role="tabpanel" hidden>
 <p class="docs-lead">基础地址：<code id="baseUrl"></code>。成功返回 <code>{"ok": true, "data": ...}</code>（UTF-8 原文无转码），失败返回 <code>{"ok": false, "error": "..."}</code>。如启用了 <code>--token</code>，所有请求须加请求头 <code>Authorization: Bearer &lt;令牌&gt;</code>。</p>
 <div class="docs-grid">
 <div class="doc-card">
@@ -150,8 +150,8 @@
 </div>
 </div>
 
-<div class="docs-body" id="panelCli" role="tabpanel" hidden>
-<p class="docs-lead">本地 HTTP 服务未启动时可直接调用 CLI。成功时退出码 <code>0</code> 并直接输出纯 JSON（无 <code>ok/data</code> 外层）；失败时退出码 <code>1</code> 并输出 <code>{"error":"..."}</code>。以下命令均带完整路径，可在任意目录直接运行：</p>
+<div class="docs-body" id="panelCli" role="tabpanel">
+<p class="docs-lead">本地 HTTP 服务未启动时可直接调用 CLI。成功时退出码 <code>0</code> 并直接输出纯 JSON（无 <code>ok/data</code> 外层，默认精简版，传 <code>--full</code> 查看完整字段）；失败时退出码 <code>1</code> 并输出 <code>{"error":"..."}</code>。以下命令可在任意目录直接运行：</p>
 <div class="docs-grid">
 <div class="doc-card">
 <div class="doc-head"><span>1. 查看当前状态</span><button type="button" data-copy="cliStatus">复制</button></div>
